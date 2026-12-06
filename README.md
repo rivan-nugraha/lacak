@@ -1,0 +1,123 @@
+# LACAK
+
+Laporan Cepat Kondisi Wilayah adalah rancangan sistem untuk mengumpulkan laporan grup WhatsApp ke Google Sheets dan membantu operator merapikannya dengan Gemini.
+
+Backend Go masih tahap awal: konfigurasi, migrasi SQLite, dan endpoint health sudah tersedia. WhatsApp, endpoint sinkronisasi, Apps Script, dan alur Gemini belum diimplementasikan.
+
+## Alur yang disepakati
+
+```text
+Grup WhatsApp
+    ↓ pesan baru dan riwayat yang tersedia
+Backend Go LACAK + database privat
+    ↑ pengambilan berkala lewat endpoint HTTPS
+Google Apps Script
+    ↓
+Spreadsheet sumber
+    ↓ dipilih oleh operator
+Gemini web atau Gemini di Google Sheets
+    ↓ hasil ditinjau operator
+Spreadsheet hasil terpisah
+```
+
+Whatsmeow menerima pesan dari grup yang diizinkan dan menyimpannya di backend. Apps Script mengambil perubahan secara berkala dari endpoint backend dan memperbarui spreadsheet sumber. Operator meminta Gemini membaca sumber dan membantu menyusun hasil dalam spreadsheet terpisah.
+
+LACAK tidak memanggil Gemini API, tidak membutuhkan GEMINI_API_KEY, dan tidak menggunakan n8n. Gemini tidak memanggil endpoint backend dalam alur ini. Sinkronisasi sumber tidak otomatis menjalankan Gemini atau memperbarui spreadsheet hasil.
+
+## Batas yang perlu diuji
+
+- Riwayat lama hanya diambil jika WhatsApp dan Whatsmeow menyediakannya untuk linked device. Tidak ada jaminan semua riwayat tersedia.
+- Gemini web dan Gemini di Sheets memiliki kemampuan, akses file, wilayah, bahasa, dan batas penggunaan yang bisa berbeda. Uji akun Google AI Pro dan data sintetis sebelum memakai data warga.
+- Google mendokumentasikan pembuatan dan penyuntingan sheet lewat Gemini di Sheets untuk akun yang memenuhi syarat. Uji apakah akun dapat memilih spreadsheet sumber dan menghasilkan isi yang dibutuhkan. Jika Gemini tidak membuat file terpisah langsung, operator membuat file hasil kosong terlebih dahulu.
+- Gemini web tidak diasumsikan dapat membaca semua isi spreadsheet atau membuat file hasil secara langsung. Uji fitur yang tersedia pada akun; jika tidak tersedia, gunakan Gemini di Sheets bila didukung atau proses manual atas keputusan operator.
+- Custom MCP Connected Apps bukan prasyarat alur ini. Tidak ada scraping antarmuka Gemini, penggunaan cookie, atau penggantian diam-diam ke Gemini API.
+
+## Dokumen
+
+1. [PRD.md](PRD.md): kebutuhan, kontrak sinkronisasi, struktur data, dan acceptance criteria.
+2. [SECURITY.md](SECURITY.md): perlindungan data, endpoint, Apps Script, Sheets, dan operasi.
+
+## Stack yang ditargetkan
+
+| Komponen | Pilihan MVP |
+|---|---|
+| Backend | Go dan Whatsmeow, satu linked device dan satu instance |
+| Database | SQLite persisten; database domain dan sesi WhatsApp terpisah |
+| Sinkronisasi | Apps Script dengan trigger berkala dan `UrlFetchApp` |
+| Spreadsheet | Satu spreadsheet sumber yang dikelola sinkronisasi; hasil terpisah dikelola operator |
+| AI | Gemini web atau Gemini di Google Sheets, sesuai kemampuan akun |
+| Dokumentasi | Storage privat persisten dan viewer terautentikasi |
+| Akses backend | HTTPS dan autentikasi service-to-service untuk Apps Script |
+
+Interval sinkronisasi ditetapkan admin dalam konfigurasi trigger. Apps Script mempunyai [kuota dan batas waktu](https://developers.google.com/apps-script/guides/services/quotas); ukur kebutuhan dan jangan mengasumsikan trigger berjalan tepat waktu.
+
+## Struktur yang diusulkan
+
+| Path | Tanggung jawab |
+|---|---|
+| cmd/lacak/ | CLI, startup dan shutdown |
+| internal/config/ | Konfigurasi dan validasi |
+| internal/whatsapp/ | Pairing, penerimaan pesan, identitas, riwayat yang tersedia dan media |
+| internal/inbox/ | Kandidat laporan dan deduplikasi sumber |
+| internal/reports/ | Model laporan, validasi dan revisi sumber |
+| internal/httpapi/ | Endpoint sinkronisasi terautentikasi |
+| internal/authz/ | Allowlist grup, pengirim dan cakupan sinkronisasi |
+| internal/storage/ | Media privat dan viewer |
+| internal/audit/ | Audit dan redaksi log |
+| internal/repository/ | SQLite, transaksi dan log perubahan |
+| apps-script/ | Pengambilan berkala dan proyeksi ke spreadsheet sumber |
+| migrations/ | Migrasi database domain |
+| configs/ | Contoh konfigurasi tanpa secret |
+| testdata/ | Data sintetis dan skenario kegagalan |
+
+## Konfigurasi utama
+
+Buat contoh konfigurasi tanpa secret saat implementasi. Go tidak otomatis membaca `.env`.
+
+| Variabel | Kegunaan |
+|---|---|
+| APP_ENV, APP_TIMEZONE | Lingkungan dan zona waktu, default Asia/Jakarta |
+| HTTP_ADDR, PUBLIC_BASE_URL | Alamat server dan URL HTTPS yang dapat dijangkau Apps Script |
+| APP_DB_PATH, WA_SESSION_DB_PATH | Database domain dan sesi terpisah di volume persisten |
+| WA_ALLOWED_GROUP_JIDS | JID grup berizin; wajib diisi |
+| AUTHZ_CONFIG_PATH | Konfigurasi grup, pengirim dan cakupan client; default deny |
+| SYNC_API_KEY | Kunci service-to-service untuk endpoint `/v1`, disimpan privat |
+| MEDIA_ROOT | Lokasi media privat |
+| MAX_PHOTO_BYTES, MAX_VIDEO_BYTES | Default 20 MB/foto dan 50 MB/video |
+| MAX_ATTACHMENTS_PER_REPORT | Default 10 |
+| LOG_LEVEL | Level log tanpa isi chat atau secret |
+
+Admin mengatur ID spreadsheet sumber dan jadwal trigger. Apps Script akan mengirim `Authorization: Bearer <SYNC_API_KEY>`; batasi akses editor script dan simpan kunci secara privat, bukan di spreadsheet atau repository. HTTPS wajib untuk deployment remote.
+
+## Persiapan dan operasi
+
+1. Siapkan nomor WhatsApp khusus dan grup uji; beri tahu anggota mengenai pengumpulan dan penggunaan Gemini.
+2. Siapkan spreadsheet sumber dan spreadsheet hasil terpisah dengan akses terbatas.
+3. Implementasikan backend, endpoint HTTPS terautentikasi, Apps Script, dan skema sinkronisasi pada PRD.
+4. Pair WhatsApp hanya di terminal tepercaya. Atur grup/pengirim berizin dan trigger Apps Script.
+5. Uji sinkronisasi, restart, duplikasi, perubahan pesan, serta keterbatasan riwayat dengan data sintetis.
+6. Uji pemilihan spreadsheet sumber dan pembuatan hasil di Gemini web dan Gemini di Sheets pada akun target. Operator memeriksa hasil sebelum digunakan.
+7. Pantau koneksi WhatsApp, cursor, waktu sinkronisasi terakhir dan kesalahan. Backup database, sesi dan media secara konsisten dan uji restore.
+
+Data sumber di Sheets adalah proyeksi; database backend menyimpan sumber yang diterima. Jangan menyortir fisik, menghapus, atau mengedit kolom kunci pada tab yang dikelola Apps Script. Gunakan filter views. File hasil Gemini bukan sumber kebenaran dan tidak ditulis kembali ke WhatsApp atau backend secara otomatis.
+
+## Menjalankan fondasi backend
+
+Butuh Go 1.26 atau lebih baru. Konfigurasi dibaca dari environment, bukan otomatis dari `.env`; lihat `.env.example`. Buat kunci acak 32 byte berformat base64url tanpa padding, simpan secara privat, lalu atur `SYNC_API_KEY` di environment sebelum menjalankan server. Misalnya, buat kunci di terminal tepercaya dengan `openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'`. Jangan bagikan hasilnya.
+
+```bash
+go run ./cmd/lacak migrate
+go run ./cmd/lacak serve
+```
+
+Server menerapkan migrasi saat startup dan menyediakan `GET /healthz` pada `127.0.0.1:8080` secara default. Jalur `/v1` memerlukan API key; endpoint sinkronisasi itu sendiri belum ada. Perintah `whatsapp pair` dan `whatsapp groups`, serta variabel konfigurasi lain dalam tabel di atas masih direncanakan. Untuk akses remote, tempatkan server di belakang TLS yang dikonfigurasi dengan benar; server ini belum menyediakan TLS.
+
+Jalankan `go mod verify`, `go vet ./...`, `go test -race ./...`, `go build -o bin/lacak ./cmd/lacak`, dan `govulncheck ./...` untuk memeriksa backend. Uji Apps Script serta alur Gemini dengan data sintetis setelah tersedia. Jangan mengklaim integrasi selesai sebelum pengujian akun target berhasil.
+
+## Referensi
+
+- [Apps Script web apps](https://developers.google.com/apps-script/guides/web)
+- [Apps Script quotas](https://developers.google.com/apps-script/guides/services/quotas)
+- [Gemini di Google Sheets](https://support.google.com/docs/answer/16959434?hl=en)
+- [Connected Apps di Gemini](https://support.google.com/gemini/answer/13695044?hl=en)
+- [Whatsmeow](https://github.com/tulir/whatsmeow)

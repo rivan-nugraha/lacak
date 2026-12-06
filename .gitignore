@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+/bin/
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+/backups/
