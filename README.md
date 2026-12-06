@@ -105,12 +105,20 @@ Data sumber di Sheets adalah proyeksi; database backend menyimpan sumber yang di
 
 Butuh Go 1.26 atau lebih baru. Konfigurasi dibaca dari environment, bukan otomatis dari `.env`; lihat `.env.example`. Buat kunci acak 32 byte berformat base64url tanpa padding, simpan secara privat, lalu atur `SYNC_API_KEY` di environment sebelum menjalankan server. Misalnya, buat kunci di terminal tepercaya dengan `openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'`. Jangan bagikan hasilnya.
 
+Build untuk sistem yang menjalankan script:
+
 ```bash
-go run ./cmd/lacak migrate
-go run ./cmd/lacak serve
+./scripts/build.sh
 ```
 
-Server menerapkan migrasi saat startup dan menyediakan `GET /healthz` pada `127.0.0.1:8080` secara default. Jalur `/v1` memerlukan API key; endpoint sinkronisasi itu sendiri belum ada. Perintah `whatsapp pair` dan `whatsapp groups`, serta variabel konfigurasi lain dalam tabel di atas masih direncanakan. Untuk akses remote, tempatkan server di belakang TLS yang dikonfigurasi dengan benar; server ini belum menyediakan TLS.
+Binary tersimpan di `bin/lacak`. Script tidak memasang binary ke lokasi systemd atau me-restart service.
+
+```bash
+./bin/lacak migrate
+./bin/lacak serve
+```
+
+Server menerapkan migrasi saat startup dan menyediakan `GET /healthz` pada `127.0.0.1:8080` secara default. Setelah berhasil mendengarkan, log menampilkan `APP_ENV` serta alamat dan port server tanpa mencetak API key. Jalur `/v1` memerlukan API key; endpoint sinkronisasi itu sendiri belum ada. Perintah `whatsapp pair` dan `whatsapp groups`, serta variabel konfigurasi lain dalam tabel di atas masih direncanakan. Untuk akses remote, tempatkan server di belakang TLS yang dikonfigurasi dengan benar; server ini belum menyediakan TLS.
 
 Jalankan `go mod verify`, `go vet ./...`, `go test -race ./...`, `go build -o bin/lacak ./cmd/lacak`, dan `govulncheck ./...` untuk memeriksa backend. Uji Apps Script serta alur Gemini dengan data sintetis setelah tersedia. Jangan mengklaim integrasi selesai sebelum pengujian akun target berhasil.
 
