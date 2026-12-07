@@ -47,3 +47,10 @@ func (g *Groups) Remove(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+func (g *Groups) Clear(ctx context.Context) error {
+	if _, err := g.db.ExecContext(ctx, "DELETE FROM allowed_groups"); err != nil {
+		return fmt.Errorf("clear selected groups: %w", err)
+	}
+	return nil
+}

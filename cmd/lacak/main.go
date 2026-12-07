@@ -58,7 +58,8 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load API authentication: %w", err)
 	}
-	wa, err := whatsapp.Open(ctx, cfg.WASessionDBPath)
+	messages := repository.NewMessages(db)
+	wa, err := whatsapp.Open(ctx, cfg.WASessionDBPath, messages)
 	if err != nil {
 		return err
 	}
@@ -69,7 +70,7 @@ func run(args []string) error {
 	}()
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(keys, wa, repository.NewGroups(db)),
+		Handler:           httpapi.NewRouter(keys, wa, repository.NewGroups(db), messages),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

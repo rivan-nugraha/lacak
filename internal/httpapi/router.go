@@ -9,7 +9,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -17,6 +19,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 
 	"lacak/internal/config"
+	"lacak/internal/repository"
 	"lacak/internal/whatsapp"
 )
 
@@ -25,16 +28,23 @@ type pairingService interface {
 	Status() whatsapp.Status
 	QR() (string, error)
 	Groups(context.Context) ([]whatsapp.Group, error)
+	Unregister(func(context.Context) error) error
 }
 
 type groupStore interface {
 	List(context.Context) ([]string, error)
 	Add(context.Context, string) error
 	Remove(context.Context, string) error
+	Clear(context.Context) error
 }
 
-func NewRouter(keys config.APIKeys, pairing pairingService, groups groupStore) http.Handler {
+type messageStore interface {
+	List(context.Context, int64, int) ([]repository.Message, int64, bool, error)
+}
+
+func NewRouter(keys config.APIKeys, pairing pairingService, groups groupStore, messages messageStore) http.Handler {
 	router := gin.New()
+	var groupChanges sync.Mutex
 	router.Use(gin.Recovery())
 	router.Use(protectAPI(keys))
 	router.GET("/healthz", func(c *gin.Context) {
@@ -71,6 +81,23 @@ func NewRouter(keys config.APIKeys, pairing pairingService, groups groupStore) h
 		}
 		c.Data(http.StatusOK, "image/png", png)
 	})
+	router.DELETE("/v1/whatsapp/session", func(c *gin.Context) {
+		groupChanges.Lock()
+		defer groupChanges.Unlock()
+		err := pairing.Unregister(groups.Clear)
+		switch {
+		case err == nil:
+			c.JSON(http.StatusOK, gin.H{"status": "unregistered", "restart_required": true})
+		case errors.Is(err, whatsapp.ErrNotConnected):
+			c.JSON(http.StatusConflict, gin.H{"error": "whatsapp_not_connected"})
+		case errors.Is(err, whatsapp.ErrRestartRequired), errors.Is(err, whatsapp.ErrUnregistering):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		case errors.Is(err, whatsapp.ErrClearGroups):
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "group_clear_failed", "unregister_attempted": false})
+		default:
+			c.JSON(http.StatusBadGateway, gin.H{"error": "unregister_outcome_unknown", "groups_cleared": true, "restart_required": true})
+		}
+	})
 	router.GET("/v1/whatsapp/groups", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 		defer cancel()
@@ -89,7 +116,45 @@ func NewRouter(keys config.APIKeys, pairing pairingService, groups groupStore) h
 		}
 		c.JSON(http.StatusOK, gin.H{"group_ids": result})
 	})
+	router.GET("/v1/whatsapp/messages", func(c *gin.Context) {
+		after := int64(0)
+		limit := 50
+		query := c.Request.URL.Query()
+		if values, ok := query["after"]; ok {
+			if len(values) != 1 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_after"})
+				return
+			}
+			var err error
+			after, err = strconv.ParseInt(values[0], 10, 64)
+			if err != nil || after < 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_after"})
+				return
+			}
+		}
+		if values, ok := query["limit"]; ok {
+			if len(values) != 1 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_limit"})
+				return
+			}
+			var err error
+			limit, err = strconv.Atoi(values[0])
+			if err != nil || limit < 1 || limit > 100 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_limit"})
+				return
+			}
+		}
+		result, next, hasMore, err := messages.List(c.Request.Context(), after, limit)
+		if err != nil {
+			log.Print("source message database operation failed")
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "message_storage_failed"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"messages": result, "next_cursor": strconv.FormatInt(next, 10), "has_more": hasMore})
+	})
 	router.POST("/v1/whatsapp/groups/selected", func(c *gin.Context) {
+		groupChanges.Lock()
+		defer groupChanges.Unlock()
 		var input struct {
 			GroupID string `json:"group_id"`
 		}

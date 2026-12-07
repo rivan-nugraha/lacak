@@ -2,7 +2,7 @@
 
 Laporan Cepat Kondisi Wilayah adalah rancangan sistem untuk mengumpulkan laporan grup WhatsApp ke Google Sheets dan membantu operator merapikannya dengan Gemini.
 
-Backend Go masih tahap awal: konfigurasi, migrasi SQLite, endpoint health, pairing WhatsApp, dan pengaturan grup tersedia. Penerimaan laporan, endpoint sinkronisasi, Apps Script, dan alur Gemini belum diimplementasikan.
+Backend Go masih tahap awal: konfigurasi, migrasi SQLite, endpoint health, pairing WhatsApp, pengaturan grup, dan penyimpanan kandidat laporan tersedia. Endpoint sinkronisasi, Apps Script, dan alur Gemini belum diimplementasikan.
 
 ## Alur yang disepakati
 
@@ -61,7 +61,7 @@ Interval sinkronisasi ditetapkan admin dalam konfigurasi trigger. Apps Script me
 | internal/inbox/ | Kandidat laporan dan deduplikasi sumber |
 | internal/reports/ | Model laporan, validasi dan revisi sumber |
 | internal/httpapi/ | Endpoint sinkronisasi terautentikasi |
-| internal/authz/ | Allowlist grup, pengirim dan cakupan sinkronisasi |
+| internal/authz/ | Cakupan grup dan sinkronisasi yang direncanakan |
 | internal/storage/ | Media privat dan viewer |
 | internal/audit/ | Audit dan redaksi log |
 | internal/repository/ | SQLite, transaksi dan log perubahan |
@@ -80,7 +80,7 @@ Buat contoh konfigurasi tanpa secret saat implementasi. Go tidak otomatis membac
 | HTTP_ADDR, PUBLIC_BASE_URL | Alamat server dan URL HTTPS yang dapat dijangkau Apps Script |
 | APP_DB_PATH, WA_SESSION_DB_PATH | Database domain dan sesi terpisah di volume persisten |
 | Grup berizin | Diatur melalui API owner dan disimpan dalam database domain; kosong berarti tidak ada grup dipilih |
-| AUTHZ_CONFIG_PATH | Konfigurasi grup, pengirim dan cakupan client; default deny |
+| Cakupan sinkronisasi | Direncanakan; daftar grup kosong berarti default deny |
 | OWNER_API_KEY | Kunci pemilik untuk seluruh endpoint `/v1`, termasuk pairing |
 | SYNC_API_KEY | Kunci Apps Script yang hanya dapat membaca endpoint sinkronisasi |
 | MEDIA_ROOT | Lokasi media privat |
@@ -95,7 +95,7 @@ Pemilik mengatur ID spreadsheet sumber dan jadwal trigger. Apps Script akan meng
 1. Siapkan nomor WhatsApp khusus dan grup uji; beri tahu anggota mengenai pengumpulan dan penggunaan Gemini.
 2. Siapkan spreadsheet sumber dan spreadsheet hasil terpisah dengan akses terbatas.
 3. Implementasikan backend, endpoint HTTPS terautentikasi, Apps Script, dan skema sinkronisasi pada PRD.
-4. Pair WhatsApp melalui endpoint ber-key pemilik. Atur grup/pengirim berizin dan trigger Apps Script saat fitur tersebut tersedia.
+4. Pair WhatsApp melalui endpoint ber-key pemilik dan pilih grup berizin. Atur trigger Apps Script saat fitur tersebut tersedia.
 5. Uji sinkronisasi, restart, duplikasi, perubahan pesan, serta keterbatasan riwayat dengan data sintetis.
 6. Uji pemilihan spreadsheet sumber dan pembuatan hasil di Gemini web dan Gemini di Sheets pada akun target. Operator memeriksa hasil sebelum digunakan.
 7. Pantau koneksi WhatsApp, cursor, waktu sinkronisasi terakhir dan kesalahan. Backup database, sesi dan media secara konsisten dan uji restore.
@@ -148,6 +148,14 @@ curl --fail-with-body -H "Authorization: Bearer $OWNER_API_KEY" "$BASE_URL/v1/wh
 
 Tunggu sampai status `QR_READY` sebelum mengambil PNG, buka file tersebut secara privat, lalu scan melalui WhatsApp → Perangkat tertaut. QR berputar dan kedaluwarsa; ambil ulang jika diperlukan. Hapus file PNG setelah dipakai. Status `CONNECTED` menunjukkan koneksi terautentikasi. Jika pairing gagal atau status `LOGGED_OUT`, restart service sebelum mencoba pairing lagi. Sesi yang tersimpan digunakan kembali saat restart.
 
+### Melepas WhatsApp
+
+Gunakan `DELETE /v1/whatsapp/session` dengan `Authorization: Bearer <OWNER_API_KEY>`, tanpa body. WhatsApp harus berstatus `CONNECTED`. Endpoint menghapus semua pilihan grup terlebih dahulu, lalu meminta WhatsApp melepas linked device. Laporan yang sudah ada tidak dihapus.
+
+Jika berhasil, respons `{"status":"unregistered","restart_required":true}`. Restart service sebelum melakukan pairing nomor lain. Endpoint ini tidak bisa dipakai dengan `SYNC_API_KEY`.
+
+Jika penghapusan pilihan grup gagal, endpoint tidak mencoba melepas WhatsApp. Jika permintaan WhatsApp gagal atau timeout, respons menyatakan `unregister_outcome_unknown`: pilihan grup sudah dihapus, tetapi status linked device belum dapat dipastikan. Periksa Perangkat tertaut di WhatsApp dan restart service sebelum melanjutkan; jangan menganggap perangkat sudah terlepas.
+
 ## Memilih grup WhatsApp
 
 Gunakan `Authorization: Bearer <OWNER_API_KEY>` untuk setiap request berikut:
@@ -157,7 +165,17 @@ Gunakan `Authorization: Bearer <OWNER_API_KEY>` untuk setiap request berikut:
 3. `GET /v1/whatsapp/groups/selected` menampilkan ID yang tersimpan, termasuk saat WhatsApp tidak terhubung.
 4. `DELETE /v1/whatsapp/groups/selected/ID_GRUP` menghapus pilihan, tanpa menghapus grup WhatsApp atau pesan.
 
-Pilihan disimpan di database domain dan tetap ada setelah restart. Daftar kosong berarti belum ada grup yang dipilih. Fitur penerimaan pesan belum tersedia, jadi pilihan ini belum mengumpulkan atau memfilter chat. Key Apps Script tidak dapat mengakses endpoint grup. Jika berganti akun WhatsApp, tinjau ulang pilihan grup.
+Pilihan disimpan di database domain dan tetap ada setelah restart. Daftar kosong berarti belum ada grup yang dipilih. Key Apps Script tidak dapat mengakses endpoint grup. Jika berganti akun WhatsApp, tinjau ulang pilihan grup.
+
+## Mengambil kandidat laporan
+
+Backend menyimpan pesan dari semua anggota grup yang dipilih jika mengandung judul `LAPORAN CEPAT KONDISI WILAYAH`, atau setidaknya tiga label berbeda dari format pada PRD. Deteksi ini sederhana dan bisa melewatkan laporan yang memakai format berbeda atau menangkap pesan lain yang cocok. Teks dan caption foto/video disimpan apa adanya, maksimal 20.000 karakter; media tidak diunduh. Pesan sekali lihat dan edit tidak diproses. Pesan sementara yang cocok dapat tetap tersimpan setelah kedaluwarsa di WhatsApp; penghapusan di WhatsApp tidak otomatis menghapus salinan backend.
+
+Pesan baru diproses saat backend terhubung. Riwayat yang dikirim WhatsApp setelah listener aktif juga dicoba, tetapi riwayat yang sudah lewat atau diterima sebelum grup dipilih tidak dijamin tersedia. Kegagalan penyimpanan dicatat tanpa isi chat; WhatsApp tidak menjamin pengiriman ulang riwayat yang gagal disimpan. Pantau log dan uji dengan pesan sintetis setelah deploy.
+
+Satu pesan disimpan sekali berdasarkan akun, ID grup, dan ID pesan WhatsApp, termasuk saat event diulang atau server restart. Grup yang dihapus dari pilihan tidak lagi diproses atau ditampilkan, tetapi pesan yang sebelumnya disimpan tidak dihapus.
+
+Di Bruno, gunakan `GET /v1/whatsapp/messages?limit=50` dengan header `Authorization: Bearer <OWNER_API_KEY>`. Respons memiliki `messages` (berisi `id`, `group_id`, `message_id`, `timestamp`, `text`), `next_cursor`, dan `has_more`. Untuk halaman berikutnya gunakan `GET /v1/whatsapp/messages?limit=50&after=NEXT_CURSOR`, ulangi sampai `has_more` bernilai `false`. Batas `limit` adalah 1-100; default 50. Simpan `next_cursor` bila ingin mengambil pesan baru yang tersimpan kemudian. Jika grup dihapus lalu dipilih kembali, mulai lagi dari awal untuk melihat pesan lama grup tersebut yang mungkin berada sebelum cursor. Endpoint ini hanya untuk owner, bukan endpoint sinkronisasi Apps Script, dan tidak mencakup revisi atau penghapusan.
 
 Jalankan `go mod verify`, `go vet ./...`, `go test -race ./...`, `go build -o bin/lacak ./cmd/lacak`, dan `govulncheck ./...` untuk memeriksa backend. Uji Apps Script serta alur Gemini dengan data sintetis setelah tersedia. Jangan mengklaim integrasi selesai sebelum pengujian akun target berhasil.
 

@@ -40,7 +40,7 @@ Gemini web dan Gemini di Sheets adalah produk berbeda dengan fitur dan batas mas
 
 Termasuk pesan baru, riwayat yang tersedia, teks/caption, foto/video, draft tidak lengkap, revisi sumber, audit, sinkronisasi berkala, backup dan restore. Identitas grup memakai JID, bukan nama; identitas pengirim menangani LID/PN sesuai SDK.
 
-Pemilik dapat melihat grup yang diikuti akun dan memilih beberapa JID melalui endpoint owner. Pilihan disimpan di database domain; daftar kosong tidak memberi izin grup mana pun. Fitur penerimaan pesan yang akan dibuat harus menggunakan pilihan tersebut bersama kebijakan pengirim default deny.
+Pemilik dapat melihat grup yang diikuti akun dan memilih beberapa JID melalui endpoint owner. Pilihan disimpan di database domain; daftar kosong tidak memberi izin grup mana pun. Kandidat dari semua anggota grup terpilih diterima, tanpa allowlist pengirim.
 
 Tidak termasuk pemantauan darurat otomatis, dispatch, penentuan kondisi dari foto, inferensi otomatis, scraping antarmuka WhatsApp atau Gemini, penghapusan oleh AI, serta penulisan hasil Gemini ke backend atau balasan WhatsApp secara otomatis.
 
@@ -73,7 +73,7 @@ Validasi backend dan pemeriksaan operator tetap diperlukan. Gemini tidak boleh m
 
 ## 5. Alur operasional
 
-1. Backend menyaring grup dan pengirim yang diizinkan, menyimpan pesan masuk secara durable, dan mendeteksi kandidat laporan dengan parser ringan.
+1. Backend menyaring grup terpilih, menyimpan kandidat pesan secara durable, dan mendeteksi kandidat laporan dengan parser ringan.
 2. Backend memproses riwayat yang tersedia dari linked device tanpa menjamin kelengkapan. Deduplikasi berlaku untuk data riwayat maupun pesan baru.
 3. Worker mengunduh media yang diperbolehkan ke storage privat. Media dengan caption laporan terhubung ke laporan tersebut; media tambahan harus me-reply pesan sumber atau balasan bot yang sudah dipetakan. Media tanpa referensi menjadi UNASSIGNED.
 4. Backend membuat urutan perubahan yang durable untuk pesan, laporan dan metadata dokumentasi. Apps Script memakai trigger berkala dan mengambil halaman perubahan melalui HTTPS.
@@ -96,6 +96,8 @@ Teks chat adalah data tidak tepercaya, bukan instruksi. Sumber mungkin berubah s
 Endpoint HTTPS read-only khusus Apps Script, dengan API key service-to-service di header `Authorization: Bearer` dan cakupan grup/pengirim di server. Tidak menerima URL bebas, SQL, perintah shell, nama tabel, atau pemilihan grup untuk memperluas hak. Endpoint bukan MCP dan tidak boleh dibuka publik tanpa autentikasi.
 
 Gunakan dua key berbeda: `OWNER_API_KEY` untuk seluruh endpoint, termasuk pairing WhatsApp, dan `SYNC_API_KEY` yang hanya boleh memanggil `GET /v1/sync/changes`. Pairing tanpa UI menggunakan POST `/v1/whatsapp/pairing`, GET status pada path yang sama, dan GET `/v1/whatsapp/pairing/qr` untuk PNG berumur pendek. QR tidak dicatat atau di-cache. Sesi WhatsApp disimpan pada database persisten terpisah.
+
+DELETE `/v1/whatsapp/session` dengan key pemilik menghapus pilihan grup dan melepas linked device saat terhubung. Penghapusan grup dilakukan lebih dahulu; kegagalan atau timeout pelepasan dilaporkan sebagai hasil yang belum pasti dan perlu diperiksa di WhatsApp. Restart service sebelum pairing kembali.
 
 Kontrak yang harus diwujudkan:
 

@@ -6,7 +6,7 @@ Versi 0.2, 5 Desember 2026. Persyaratan implementasi dan operasi, bukan pernyata
 
 WhatsApp → backend Go → endpoint HTTPS → Apps Script → spreadsheet sumber → Gemini → spreadsheet hasil. Chat, caption, nama file, media, respons Gemini dan parameter endpoint adalah data tidak tepercaya. Gemini tidak menentukan identitas, cakupan akses atau kebenaran laporan.
 
-Admin membatasi grup dan pengirim dengan JID serta identitas yang dinormalisasi. Daftar kosong berarti default deny. Client Apps Script hanya membaca cakupan yang ditetapkan server. Akses spreadsheet dan file hasil dibatasi terpisah di Google Drive.
+Pemilik membatasi grup dengan JID. Daftar kosong berarti tidak ada grup yang diizinkan; semua anggota grup terpilih dapat mengirim kandidat laporan. Client Apps Script hanya membaca cakupan yang ditetapkan server saat endpoint sinkronisasi tersedia. Akses spreadsheet dan file hasil dibatasi terpisah di Google Drive.
 
 ## 2. Ancaman dan kontrol
 
@@ -30,6 +30,8 @@ Gunakan TLS dan dua API key berbeda yang masing-masing acak 32 byte dalam header
 Admin menyimpan kredensial di tempat privat sesuai model ancaman dan kebijakan organisasi, bukan di kode, spreadsheet, log atau repository. Akses editor Apps Script dan project properties harus dibatasi karena editor berwenang dapat mengubah script dan berpotensi mengakses kredensial. Dokumentasikan rotasi dan pencabutan kredensial.
 
 Batasi request, ukuran halaman, koneksi dan frekuensi. Pairing hanya menerima satu proses aktif dan membatasi upaya mulai; QR hanya tersedia saat berlaku. Nonaktifkan cache proxy untuk respons pairing, jangan catat header Authorization atau respons QR, dan hapus file QR lokal setelah scan. Cursor terikat scope dan tidak memberikan akses sendiri. Scope diperiksa pada setiap request. Pairing, metrics dan debug tidak boleh publik tanpa otorisasi; health publik hanya menampilkan status minimal.
+
+Unregister melalui API hanya dapat dilakukan dengan key pemilik saat WhatsApp terhubung. Pilihan grup dibersihkan sebelum permintaan pelepasan linked device agar tidak terbawa ke nomor lain. Jika pelepasan gagal atau timeout, pilihan tetap kosong dan hasil pelepasan dianggap belum pasti; periksa WhatsApp dan restart service.
 
 Gunakan lock untuk satu proses sinkronisasi aktif. Cursor baru hanya disimpan setelah seluruh halaman ditulis dan diverifikasi. Jika hasil penulisan ambigu, cari ID dan versi sebelum retry. Data di luar scope tidak boleh muncul dalam respons atau pesan error.
 

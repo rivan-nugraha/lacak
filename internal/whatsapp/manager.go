@@ -22,6 +22,9 @@ var (
 	ErrRestartRequired = errors.New("restart required before pairing again")
 	ErrQRUnavailable   = errors.New("QR code is not available")
 	ErrNotConnected    = errors.New("WhatsApp is not connected")
+	ErrUnregistering   = errors.New("unregister already in progress")
+	ErrClearGroups     = errors.New("could not clear selected groups")
+	ErrUnregister      = errors.New("unregister outcome unknown")
 )
 
 type client interface {
@@ -29,6 +32,7 @@ type client interface {
 	Disconnect()
 	GetQRChannel(context.Context) (<-chan whatsmeow.QRChannelItem, error)
 	GetJoinedGroups(context.Context) ([]*types.GroupInfo, error)
+	Logout(context.Context) error
 }
 
 type Status struct {
@@ -44,7 +48,7 @@ type Group struct {
 
 func (m *Manager) Groups(ctx context.Context) ([]Group, error) {
 	m.mu.Lock()
-	connected := !m.closed && m.state == "CONNECTED"
+	connected := !m.closed && !m.unregistering && m.state == "CONNECTED"
 	m.mu.Unlock()
 	if !connected {
 		return nil, ErrNotConnected
@@ -74,10 +78,11 @@ type Manager struct {
 	paired          bool
 	restartRequired bool
 	closed          bool
+	unregistering   bool
 	closeStore      func() error
 }
 
-func Open(ctx context.Context, path string) (*Manager, error) {
+func Open(ctx context.Context, path string, messages *repository.Messages) (*Manager, error) {
 	db, err := repository.Open(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("open WhatsApp session database: %w", err)
@@ -97,6 +102,8 @@ func Open(ctx context.Context, path string) (*Manager, error) {
 	manager := newManager(ctx, wa, device.ID != nil)
 	manager.closeStore = container.Close
 	wa.AddEventHandler(manager.handleEvent)
+	receiver := &messageReceiver{store: messages, wa: wa, ctx: manager.ctx}
+	wa.AddEventHandlerWithSuccessStatus(receiver.handle)
 	if manager.paired {
 		manager.state = "CONNECTING"
 		manager.wg.Add(1)
@@ -115,6 +122,9 @@ func (m *Manager) Start() error {
 	defer m.mu.Unlock()
 	if m.closed || m.restartRequired {
 		return ErrRestartRequired
+	}
+	if m.unregistering {
+		return ErrUnregistering
 	}
 	if m.paired || m.state == "CONNECTING" || m.state == "QR_READY" {
 		return ErrAlreadyStarted
@@ -180,7 +190,7 @@ func (m *Manager) reconnect() {
 func (m *Manager) handleQR(item whatsmeow.QRChannelItem) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
+	if m.closed || m.unregistering || m.restartRequired {
 		return
 	}
 	switch item.Event {
@@ -208,7 +218,7 @@ func (m *Manager) handleQR(item whatsmeow.QRChannelItem) {
 func (m *Manager) handleEvent(event any) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
+	if m.closed || m.restartRequired {
 		return
 	}
 	switch event.(type) {
@@ -232,6 +242,53 @@ func (m *Manager) handleEvent(event any) {
 		m.errorCode = "CONNECTION_FAILED"
 		m.qr = ""
 	}
+}
+
+func (m *Manager) Unregister(clearGroups func(context.Context) error) error {
+	m.mu.Lock()
+	if m.closed || m.restartRequired {
+		m.mu.Unlock()
+		return ErrRestartRequired
+	}
+	if m.unregistering {
+		m.mu.Unlock()
+		return ErrUnregistering
+	}
+	if !m.paired || m.state != "CONNECTED" {
+		m.mu.Unlock()
+		return ErrNotConnected
+	}
+	m.unregistering = true
+	m.wg.Add(1)
+	m.mu.Unlock()
+	defer m.wg.Done()
+
+	ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
+	defer cancel()
+	if err := clearGroups(ctx); err != nil {
+		m.mu.Lock()
+		m.unregistering = false
+		m.mu.Unlock()
+		log.Print("clear selected groups before unregister failed")
+		return ErrClearGroups
+	}
+	err := m.client.Logout(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.unregistering = false
+	m.restartRequired = true
+	m.qr = ""
+	m.expiresAt = time.Time{}
+	if err != nil {
+		m.state = "FAILED"
+		m.errorCode = "UNREGISTER_OUTCOME_UNKNOWN"
+		log.Print("WhatsApp unregister failed; outcome may be unknown")
+		return ErrUnregister
+	}
+	m.paired = false
+	m.state = "LOGGED_OUT"
+	m.errorCode = "RESTART_REQUIRED"
+	return nil
 }
 
 func (m *Manager) fail(code string, err error) {
