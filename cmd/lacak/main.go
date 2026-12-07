@@ -15,6 +15,7 @@ import (
 	"lacak/internal/config"
 	"lacak/internal/httpapi"
 	"lacak/internal/repository"
+	"lacak/internal/whatsapp"
 )
 
 func main() {
@@ -53,13 +54,22 @@ func run(args []string) error {
 		return nil
 	}
 
-	apiKey, err := config.LoadSyncAPIKey()
+	keys, err := config.LoadAPIKeys()
 	if err != nil {
-		return fmt.Errorf("load sync authentication: %w", err)
+		return fmt.Errorf("load API authentication: %w", err)
 	}
+	wa, err := whatsapp.Open(ctx, cfg.WASessionDBPath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := wa.Close(); err != nil {
+			log.Printf("close WhatsApp session database: %v", err)
+		}
+	}()
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(apiKey),
+		Handler:           httpapi.NewRouter(keys, wa),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

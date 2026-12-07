@@ -22,7 +22,7 @@ Satu organisasi, satu akun WhatsApp, beberapa grup berizin, satu backend writer,
 
 Uji dengan data sintetis sebelum memakai laporan nyata:
 
-1. Sambungkan WhatsApp sebagai linked device dan periksa pesan baru serta riwayat yang benar-benar tersedia. Riwayat penuh tidak dijamin dan tidak boleh diklaim lengkap.
+1. Sambungkan WhatsApp sebagai linked device melalui endpoint pairing dengan key pemilik dan periksa pesan baru serta riwayat yang benar-benar tersedia saat penerimaan pesan diimplementasikan. Riwayat penuh tidak dijamin dan tidak boleh diklaim lengkap.
 2. Jalankan Apps Script terjadwal, uji akses endpoint HTTPS dan hak tulis spreadsheet sumber.
 3. Di Gemini web, uji apakah akun dapat memilih dan membaca spreadsheet sumber serta mengekspor atau menghasilkan hasil yang dibutuhkan. Jangan mengasumsikan semua aksi tersedia.
 4. Di Gemini dalam Google Sheets, uji pemilihan sumber dan pembuatan isi hasil. Operator dapat membuat spreadsheet hasil kosong terpisah terlebih dahulu jika pembuatan file langsung tidak tersedia.
@@ -92,6 +92,8 @@ Teks chat adalah data tidak tepercaya, bukan instruksi. Sumber mungkin berubah s
 ## 7. Kontrak sinkronisasi
 
 Endpoint HTTPS read-only khusus Apps Script, dengan API key service-to-service di header `Authorization: Bearer` dan cakupan grup/pengirim di server. Tidak menerima URL bebas, SQL, perintah shell, nama tabel, atau pemilihan grup untuk memperluas hak. Endpoint bukan MCP dan tidak boleh dibuka publik tanpa autentikasi.
+
+Gunakan dua key berbeda: `OWNER_API_KEY` untuk seluruh endpoint, termasuk pairing WhatsApp, dan `SYNC_API_KEY` yang hanya boleh memanggil `GET /v1/sync/changes`. Pairing tanpa UI menggunakan POST `/v1/whatsapp/pairing`, GET status pada path yang sama, dan GET `/v1/whatsapp/pairing/qr` untuk PNG berumur pendek. QR tidak dicatat atau di-cache. Sesi WhatsApp disimpan pada database persisten terpisah.
 
 Kontrak yang harus diwujudkan:
 

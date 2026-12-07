@@ -2,7 +2,7 @@
 
 Laporan Cepat Kondisi Wilayah adalah rancangan sistem untuk mengumpulkan laporan grup WhatsApp ke Google Sheets dan membantu operator merapikannya dengan Gemini.
 
-Backend Go masih tahap awal: konfigurasi, migrasi SQLite, dan endpoint health sudah tersedia. WhatsApp, endpoint sinkronisasi, Apps Script, dan alur Gemini belum diimplementasikan.
+Backend Go masih tahap awal: konfigurasi, migrasi SQLite, endpoint health, dan pairing WhatsApp tersedia. Penerimaan laporan, endpoint sinkronisasi, Apps Script, dan alur Gemini belum diimplementasikan. Pairing nyata masih perlu diuji dengan akun WhatsApp pengguna.
 
 ## Alur yang disepakati
 
@@ -81,20 +81,21 @@ Buat contoh konfigurasi tanpa secret saat implementasi. Go tidak otomatis membac
 | APP_DB_PATH, WA_SESSION_DB_PATH | Database domain dan sesi terpisah di volume persisten |
 | WA_ALLOWED_GROUP_JIDS | JID grup berizin; wajib diisi |
 | AUTHZ_CONFIG_PATH | Konfigurasi grup, pengirim dan cakupan client; default deny |
-| SYNC_API_KEY | Kunci service-to-service untuk endpoint `/v1`, disimpan privat |
+| OWNER_API_KEY | Kunci pemilik untuk seluruh endpoint `/v1`, termasuk pairing |
+| SYNC_API_KEY | Kunci Apps Script yang hanya dapat membaca endpoint sinkronisasi |
 | MEDIA_ROOT | Lokasi media privat |
 | MAX_PHOTO_BYTES, MAX_VIDEO_BYTES | Default 20 MB/foto dan 50 MB/video |
 | MAX_ATTACHMENTS_PER_REPORT | Default 10 |
 | LOG_LEVEL | Level log tanpa isi chat atau secret |
 
-Admin mengatur ID spreadsheet sumber dan jadwal trigger. Apps Script akan mengirim `Authorization: Bearer <SYNC_API_KEY>`; batasi akses editor script dan simpan kunci secara privat, bukan di spreadsheet atau repository. HTTPS wajib untuk deployment remote.
+Pemilik mengatur ID spreadsheet sumber dan jadwal trigger. Apps Script akan mengirim `Authorization: Bearer <SYNC_API_KEY>`; batasi akses editor script dan simpan kedua kunci secara privat, bukan di spreadsheet atau repository. HTTPS wajib untuk deployment remote.
 
 ## Persiapan dan operasi
 
 1. Siapkan nomor WhatsApp khusus dan grup uji; beri tahu anggota mengenai pengumpulan dan penggunaan Gemini.
 2. Siapkan spreadsheet sumber dan spreadsheet hasil terpisah dengan akses terbatas.
 3. Implementasikan backend, endpoint HTTPS terautentikasi, Apps Script, dan skema sinkronisasi pada PRD.
-4. Pair WhatsApp hanya di terminal tepercaya. Atur grup/pengirim berizin dan trigger Apps Script.
+4. Pair WhatsApp melalui endpoint ber-key pemilik. Atur grup/pengirim berizin dan trigger Apps Script saat fitur tersebut tersedia.
 5. Uji sinkronisasi, restart, duplikasi, perubahan pesan, serta keterbatasan riwayat dengan data sintetis.
 6. Uji pemilihan spreadsheet sumber dan pembuatan hasil di Gemini web dan Gemini di Sheets pada akun target. Operator memeriksa hasil sebelum digunakan.
 7. Pantau koneksi WhatsApp, cursor, waktu sinkronisasi terakhir dan kesalahan. Backup database, sesi dan media secara konsisten dan uji restore.
@@ -103,7 +104,9 @@ Data sumber di Sheets adalah proyeksi; database backend menyimpan sumber yang di
 
 ## Menjalankan fondasi backend
 
-Butuh Go 1.26 atau lebih baru. Konfigurasi dibaca dari environment, bukan otomatis dari `.env`; lihat `.env.example`. Buat kunci acak 32 byte berformat base64url tanpa padding, simpan secara privat, lalu atur `SYNC_API_KEY` di environment sebelum menjalankan server. Misalnya, buat kunci di terminal tepercaya dengan `openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'`. Jangan bagikan hasilnya.
+Butuh Go 1.26 atau lebih baru. Konfigurasi dibaca dari environment, bukan otomatis dari `.env`; lihat `.env.example`. Buat dua kunci acak berbeda, masing-masing 32 byte berformat base64url tanpa padding. Simpan secara privat, lalu atur `OWNER_API_KEY` dan `SYNC_API_KEY` di environment sebelum menjalankan server. Buat masing-masing kunci di terminal tepercaya dengan `openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; echo`. Jangan bagikan hasilnya.
+
+Saat upgrade dari versi satu key, `SYNC_API_KEY` lama tetap dipakai untuk sinkronisasi. Tambahkan `OWNER_API_KEY` yang berbeda dan `WA_SESSION_DB_PATH` ke environment systemd sebelum restart. Session DB harus terpisah dari `APP_DB_PATH` dan berada pada volume persisten, misalnya `/var/lib/lacak/whatsapp.db`. Server tidak akan mulai jika salah satu key tidak valid atau keduanya sama.
 
 Build untuk sistem yang menjalankan script:
 
@@ -118,7 +121,32 @@ Binary tersimpan di `bin/lacak`. Script tidak memasang binary ke lokasi systemd 
 ./bin/lacak serve
 ```
 
-Server menerapkan migrasi saat startup dan menyediakan `GET /healthz` pada `127.0.0.1:8080` secara default. Setelah berhasil mendengarkan, log menampilkan `APP_ENV` serta alamat dan port server tanpa mencetak API key. Jalur `/v1` memerlukan API key; endpoint sinkronisasi itu sendiri belum ada. Perintah `whatsapp pair` dan `whatsapp groups`, serta variabel konfigurasi lain dalam tabel di atas masih direncanakan. Untuk akses remote, tempatkan server di belakang TLS yang dikonfigurasi dengan benar; server ini belum menyediakan TLS.
+Server menerapkan migrasi saat startup dan menyediakan `GET /healthz` pada `127.0.0.1:8080` secara default. Setelah berhasil mendengarkan, log menampilkan `APP_ENV` serta alamat dan port server tanpa mencetak API key. Endpoint sinkronisasi, perintah `whatsapp groups`, serta variabel konfigurasi lain dalam tabel di atas masih direncanakan. Untuk akses remote, tempatkan server di belakang TLS yang dikonfigurasi dengan benar; server ini belum menyediakan TLS.
+
+## Pairing WhatsApp melalui API
+
+Endpoint berikut memerlukan `Authorization: Bearer <OWNER_API_KEY>`:
+
+| Method dan path | Fungsi |
+|---|---|
+| POST `/v1/whatsapp/pairing` | Memulai pairing; hanya satu sesi pairing aktif |
+| GET `/v1/whatsapp/pairing` | Melihat status dan masa berlaku QR |
+| GET `/v1/whatsapp/pairing/qr` | Mengambil QR sebagai gambar PNG |
+
+`SYNC_API_KEY` tidak dapat mengakses endpoint WhatsApp. Key tersebut hanya diizinkan untuk `GET /v1/sync/changes`, yang belum diimplementasikan. Semua respons `/v1` menggunakan `Cache-Control: no-store`; proxy juga tidak boleh menyimpan respons atau log header Authorization.
+
+Contoh dari komputer tepercaya, dengan `BASE_URL` berupa endpoint HTTPS deployment:
+
+```bash
+read -rs -p "Owner API key: " OWNER_API_KEY; echo
+BASE_URL=https://your-lacak-host
+curl --fail-with-body -X POST -H "Authorization: Bearer $OWNER_API_KEY" "$BASE_URL/v1/whatsapp/pairing"
+curl --fail-with-body -H "Authorization: Bearer $OWNER_API_KEY" "$BASE_URL/v1/whatsapp/pairing"
+umask 077
+curl --fail-with-body -H "Authorization: Bearer $OWNER_API_KEY" "$BASE_URL/v1/whatsapp/pairing/qr" -o pairing-qr.png
+```
+
+Tunggu sampai status `QR_READY` sebelum mengambil PNG, buka file tersebut secara privat, lalu scan melalui WhatsApp → Perangkat tertaut. QR berputar dan kedaluwarsa; ambil ulang jika diperlukan. Hapus file PNG setelah dipakai. Status `CONNECTED` menunjukkan koneksi terautentikasi. Jika pairing gagal atau status `LOGGED_OUT`, restart service sebelum mencoba pairing lagi. Sesi yang tersimpan digunakan kembali saat restart.
 
 Jalankan `go mod verify`, `go vet ./...`, `go test -race ./...`, `go build -o bin/lacak ./cmd/lacak`, dan `govulncheck ./...` untuk memeriksa backend. Uji Apps Script serta alur Gemini dengan data sintetis setelah tersedia. Jangan mengklaim integrasi selesai sebelum pengujian akun target berhasil.
 

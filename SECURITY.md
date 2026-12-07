@@ -25,11 +25,11 @@ Admin membatasi grup dan pengirim dengan JID serta identitas yang dinormalisasi.
 
 ## 3. Endpoint dan Apps Script
 
-Endpoint sinkronisasi hanya untuk membaca perubahan yang diizinkan. Gunakan TLS dan API key acak 32 byte dalam header `Authorization: Bearer`, divalidasi backend untuk setiap request `/v1`. API key ini mengidentifikasi client service, bukan pengguna; tetapkan scope pada server. Jangan membuka endpoint tanpa TLS dan autentikasi.
+Gunakan TLS dan dua API key berbeda yang masing-masing acak 32 byte dalam header `Authorization: Bearer`. `OWNER_API_KEY` memiliki seluruh hak, termasuk pairing; `SYNC_API_KEY` hanya diizinkan membaca endpoint sinkronisasi. Backend memeriksa hak untuk setiap request `/v1`. Key mengidentifikasi client, bukan pengguna. Jangan membuka endpoint tanpa TLS dan autentikasi.
 
 Admin menyimpan kredensial di tempat privat sesuai model ancaman dan kebijakan organisasi, bukan di kode, spreadsheet, log atau repository. Akses editor Apps Script dan project properties harus dibatasi karena editor berwenang dapat mengubah script dan berpotensi mengakses kredensial. Dokumentasikan rotasi dan pencabutan kredensial.
 
-Batasi request, ukuran halaman, koneksi dan frekuensi. Cursor terikat scope dan tidak memberikan akses sendiri. Scope diperiksa pada setiap request. Admin, pairing, metrics dan debug tidak boleh publik tanpa otorisasi; health publik hanya menampilkan status minimal.
+Batasi request, ukuran halaman, koneksi dan frekuensi. Pairing hanya menerima satu proses aktif dan membatasi upaya mulai; QR hanya tersedia saat berlaku. Nonaktifkan cache proxy untuk respons pairing, jangan catat header Authorization atau respons QR, dan hapus file QR lokal setelah scan. Cursor terikat scope dan tidak memberikan akses sendiri. Scope diperiksa pada setiap request. Pairing, metrics dan debug tidak boleh publik tanpa otorisasi; health publik hanya menampilkan status minimal.
 
 Gunakan lock untuk satu proses sinkronisasi aktif. Cursor baru hanya disimpan setelah seluruh halaman ditulis dan diverifikasi. Jika hasil penulisan ambigu, cari ID dan versi sebelum retry. Data di luar scope tidak boleh muncul dalam respons atau pesan error.
 
