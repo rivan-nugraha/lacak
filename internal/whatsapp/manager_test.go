@@ -8,15 +8,21 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
 type fakeClient struct {
 	channel chan whatsmeow.QRChannelItem
+	groups  []*types.GroupInfo
+	err     error
 }
 
 func (f *fakeClient) ConnectContext(context.Context) error { return nil }
 func (f *fakeClient) Disconnect()                          {}
+func (f *fakeClient) GetJoinedGroups(context.Context) ([]*types.GroupInfo, error) {
+	return f.groups, f.err
+}
 func (f *fakeClient) GetQRChannel(context.Context) (<-chan whatsmeow.QRChannelItem, error) {
 	return f.channel, nil
 }
@@ -73,6 +79,27 @@ func TestOpenSessionDatabase(t *testing.T) {
 	}
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGroupsOnlyWhenConnected(t *testing.T) {
+	client := &fakeClient{groups: []*types.GroupInfo{{
+		JID:       types.NewJID("12345", types.GroupServer),
+		GroupName: types.GroupName{Name: "Test group"},
+	}}}
+	m := newManager(context.Background(), client, false)
+	t.Cleanup(func() { _ = m.Close() })
+	if _, err := m.Groups(context.Background()); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("disconnected list: %v", err)
+	}
+	m.handleEvent(&events.Connected{})
+	result, err := m.Groups(context.Background())
+	if err != nil || len(result) != 1 || result[0].ID != "12345@g.us" || result[0].Name != "Test group" {
+		t.Fatalf("unexpected groups: %+v, %v", result, err)
+	}
+	client.err = errors.New("provider failure")
+	if _, err := m.Groups(context.Background()); err == nil {
+		t.Fatal("provider failure must be returned")
 	}
 }
 

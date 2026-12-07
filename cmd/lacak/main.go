@@ -69,7 +69,7 @@ func run(args []string) error {
 	}()
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(keys, wa),
+		Handler:           httpapi.NewRouter(keys, wa, repository.NewGroups(db)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

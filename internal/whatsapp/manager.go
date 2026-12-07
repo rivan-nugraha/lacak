@@ -10,6 +10,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 
 	"lacak/internal/repository"
@@ -20,18 +21,43 @@ var (
 	ErrRateLimited     = errors.New("pairing requests are too frequent")
 	ErrRestartRequired = errors.New("restart required before pairing again")
 	ErrQRUnavailable   = errors.New("QR code is not available")
+	ErrNotConnected    = errors.New("WhatsApp is not connected")
 )
 
 type client interface {
 	ConnectContext(context.Context) error
 	Disconnect()
 	GetQRChannel(context.Context) (<-chan whatsmeow.QRChannelItem, error)
+	GetJoinedGroups(context.Context) ([]*types.GroupInfo, error)
 }
 
 type Status struct {
 	State     string     `json:"state"`
 	ExpiresAt *time.Time `json:"qr_expires_at,omitempty"`
 	ErrorCode string     `json:"error_code,omitempty"`
+}
+
+type Group struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (m *Manager) Groups(ctx context.Context) ([]Group, error) {
+	m.mu.Lock()
+	connected := !m.closed && m.state == "CONNECTED"
+	m.mu.Unlock()
+	if !connected {
+		return nil, ErrNotConnected
+	}
+	infos, err := m.client.GetJoinedGroups(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get joined WhatsApp groups: %w", err)
+	}
+	groups := make([]Group, 0, len(infos))
+	for _, info := range infos {
+		groups = append(groups, Group{ID: info.JID.String(), Name: info.Name})
+	}
+	return groups, nil
 }
 
 type Manager struct {

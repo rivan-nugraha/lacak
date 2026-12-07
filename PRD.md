@@ -40,6 +40,8 @@ Gemini web dan Gemini di Sheets adalah produk berbeda dengan fitur dan batas mas
 
 Termasuk pesan baru, riwayat yang tersedia, teks/caption, foto/video, draft tidak lengkap, revisi sumber, audit, sinkronisasi berkala, backup dan restore. Identitas grup memakai JID, bukan nama; identitas pengirim menangani LID/PN sesuai SDK.
 
+Pemilik dapat melihat grup yang diikuti akun dan memilih beberapa JID melalui endpoint owner. Pilihan disimpan di database domain; daftar kosong tidak memberi izin grup mana pun. Fitur penerimaan pesan yang akan dibuat harus menggunakan pilihan tersebut bersama kebijakan pengirim default deny.
+
 Tidak termasuk pemantauan darurat otomatis, dispatch, penentuan kondisi dari foto, inferensi otomatis, scraping antarmuka WhatsApp atau Gemini, penghapusan oleh AI, serta penulisan hasil Gemini ke backend atau balasan WhatsApp secara otomatis.
 
 ## 4. Format laporan

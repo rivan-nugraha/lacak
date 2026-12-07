@@ -1,14 +1,20 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/skip2/go-qrcode"
+	"go.mau.fi/whatsmeow/types"
 
 	"lacak/internal/config"
 	"lacak/internal/whatsapp"
@@ -18,9 +24,16 @@ type pairingService interface {
 	Start() error
 	Status() whatsapp.Status
 	QR() (string, error)
+	Groups(context.Context) ([]whatsapp.Group, error)
 }
 
-func NewRouter(keys config.APIKeys, pairing pairingService) http.Handler {
+type groupStore interface {
+	List(context.Context) ([]string, error)
+	Add(context.Context, string) error
+	Remove(context.Context, string) error
+}
+
+func NewRouter(keys config.APIKeys, pairing pairingService, groups groupStore) http.Handler {
 	router := gin.New()
 	router.Use(gin.Recovery())
 	router.Use(protectAPI(keys))
@@ -58,7 +71,106 @@ func NewRouter(keys config.APIKeys, pairing pairingService) http.Handler {
 		}
 		c.Data(http.StatusOK, "image/png", png)
 	})
+	router.GET("/v1/whatsapp/groups", func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+		defer cancel()
+		result, err := pairing.Groups(ctx)
+		if err != nil {
+			groupProviderError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"groups": result})
+	})
+	router.GET("/v1/whatsapp/groups/selected", func(c *gin.Context) {
+		result, err := groups.List(c.Request.Context())
+		if err != nil {
+			groupStoreError(c)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"group_ids": result})
+	})
+	router.POST("/v1/whatsapp/groups/selected", func(c *gin.Context) {
+		var input struct {
+			GroupID string `json:"group_id"`
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+		decoder := json.NewDecoder(c.Request.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil || !validGroupID(input.GroupID) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_group_id"})
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+		defer cancel()
+		joined, err := pairing.Groups(ctx)
+		if err != nil {
+			groupProviderError(c, err)
+			return
+		}
+		found := false
+		for _, group := range joined {
+			if group.ID == input.GroupID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			c.JSON(http.StatusNotFound, gin.H{"error": "group_not_joined"})
+			return
+		}
+		if err := groups.Add(c.Request.Context(), input.GroupID); err != nil {
+			groupStoreError(c)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"group_id": input.GroupID, "selected": true})
+	})
+	router.DELETE("/v1/whatsapp/groups/selected/:id", func(c *gin.Context) {
+		id := c.Param("id")
+		if !validGroupID(id) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_group_id"})
+			return
+		}
+		if err := groups.Remove(c.Request.Context(), id); err != nil {
+			groupStoreError(c)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	})
 	return router
+}
+
+func validGroupID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	jid, err := types.ParseJID(id)
+	if err != nil || jid.Server != types.GroupServer || jid.User == "" || jid.String() != id || jid.RawAgent != 0 || jid.Device != 0 || jid.Integrator != 0 {
+		return false
+	}
+	for _, char := range jid.User {
+		if (char < '0' || char > '9') && char != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func groupProviderError(c *gin.Context, err error) {
+	if errors.Is(err, whatsapp.ErrNotConnected) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "whatsapp_not_connected"})
+		return
+	}
+	log.Print("WhatsApp group list failed")
+	c.JSON(http.StatusBadGateway, gin.H{"error": "whatsapp_groups_unavailable"})
+}
+
+func groupStoreError(c *gin.Context) {
+	log.Print("selected group database operation failed")
+	c.JSON(http.StatusInternalServerError, gin.H{"error": "group_storage_failed"})
 }
 
 func protectAPI(keys config.APIKeys) gin.HandlerFunc {

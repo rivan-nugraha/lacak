@@ -2,7 +2,7 @@
 
 Laporan Cepat Kondisi Wilayah adalah rancangan sistem untuk mengumpulkan laporan grup WhatsApp ke Google Sheets dan membantu operator merapikannya dengan Gemini.
 
-Backend Go masih tahap awal: konfigurasi, migrasi SQLite, endpoint health, dan pairing WhatsApp tersedia. Penerimaan laporan, endpoint sinkronisasi, Apps Script, dan alur Gemini belum diimplementasikan. Pairing nyata masih perlu diuji dengan akun WhatsApp pengguna.
+Backend Go masih tahap awal: konfigurasi, migrasi SQLite, endpoint health, pairing WhatsApp, dan pengaturan grup tersedia. Penerimaan laporan, endpoint sinkronisasi, Apps Script, dan alur Gemini belum diimplementasikan.
 
 ## Alur yang disepakati
 
@@ -79,7 +79,7 @@ Buat contoh konfigurasi tanpa secret saat implementasi. Go tidak otomatis membac
 | APP_ENV, APP_TIMEZONE | Lingkungan dan zona waktu, default Asia/Jakarta |
 | HTTP_ADDR, PUBLIC_BASE_URL | Alamat server dan URL HTTPS yang dapat dijangkau Apps Script |
 | APP_DB_PATH, WA_SESSION_DB_PATH | Database domain dan sesi terpisah di volume persisten |
-| WA_ALLOWED_GROUP_JIDS | JID grup berizin; wajib diisi |
+| Grup berizin | Diatur melalui API owner dan disimpan dalam database domain; kosong berarti tidak ada grup dipilih |
 | AUTHZ_CONFIG_PATH | Konfigurasi grup, pengirim dan cakupan client; default deny |
 | OWNER_API_KEY | Kunci pemilik untuk seluruh endpoint `/v1`, termasuk pairing |
 | SYNC_API_KEY | Kunci Apps Script yang hanya dapat membaca endpoint sinkronisasi |
@@ -121,7 +121,7 @@ Binary tersimpan di `bin/lacak`. Script tidak memasang binary ke lokasi systemd 
 ./bin/lacak serve
 ```
 
-Server menerapkan migrasi saat startup dan menyediakan `GET /healthz` pada `127.0.0.1:8080` secara default. Setelah berhasil mendengarkan, log menampilkan `APP_ENV` serta alamat dan port server tanpa mencetak API key. Endpoint sinkronisasi, perintah `whatsapp groups`, serta variabel konfigurasi lain dalam tabel di atas masih direncanakan. Untuk akses remote, tempatkan server di belakang TLS yang dikonfigurasi dengan benar; server ini belum menyediakan TLS.
+Server menerapkan migrasi saat startup dan menyediakan `GET /healthz` pada `127.0.0.1:8080` secara default. Setelah berhasil mendengarkan, log menampilkan `APP_ENV` serta alamat dan port server tanpa mencetak API key. Endpoint sinkronisasi dan variabel konfigurasi lain dalam tabel di atas masih direncanakan. Untuk akses remote, tempatkan server di belakang TLS yang dikonfigurasi dengan benar; server ini belum menyediakan TLS.
 
 ## Pairing WhatsApp melalui API
 
@@ -147,6 +147,17 @@ curl --fail-with-body -H "Authorization: Bearer $OWNER_API_KEY" "$BASE_URL/v1/wh
 ```
 
 Tunggu sampai status `QR_READY` sebelum mengambil PNG, buka file tersebut secara privat, lalu scan melalui WhatsApp → Perangkat tertaut. QR berputar dan kedaluwarsa; ambil ulang jika diperlukan. Hapus file PNG setelah dipakai. Status `CONNECTED` menunjukkan koneksi terautentikasi. Jika pairing gagal atau status `LOGGED_OUT`, restart service sebelum mencoba pairing lagi. Sesi yang tersimpan digunakan kembali saat restart.
+
+## Memilih grup WhatsApp
+
+Gunakan `Authorization: Bearer <OWNER_API_KEY>` untuk setiap request berikut:
+
+1. `GET /v1/whatsapp/groups` menampilkan grup yang diikuti akun dengan `id` dan `name`. WhatsApp harus berstatus `CONNECTED`.
+2. `POST /v1/whatsapp/groups/selected` dengan `Content-Type: application/json` dan body `{"group_id":"ID_GRUP_DARI_DAFTAR"}` menambahkan satu grup. Ulangi untuk grup lain. ID harus sesuai grup yang saat ini diikuti; mengirim ulang ID yang sama tidak membuat duplikat.
+3. `GET /v1/whatsapp/groups/selected` menampilkan ID yang tersimpan, termasuk saat WhatsApp tidak terhubung.
+4. `DELETE /v1/whatsapp/groups/selected/ID_GRUP` menghapus pilihan, tanpa menghapus grup WhatsApp atau pesan.
+
+Pilihan disimpan di database domain dan tetap ada setelah restart. Daftar kosong berarti belum ada grup yang dipilih. Fitur penerimaan pesan belum tersedia, jadi pilihan ini belum mengumpulkan atau memfilter chat. Key Apps Script tidak dapat mengakses endpoint grup. Jika berganti akun WhatsApp, tinjau ulang pilihan grup.
 
 Jalankan `go mod verify`, `go vet ./...`, `go test -race ./...`, `go build -o bin/lacak ./cmd/lacak`, dan `govulncheck ./...` untuk memeriksa backend. Uji Apps Script serta alur Gemini dengan data sintetis setelah tersedia. Jangan mengklaim integrasi selesai sebelum pengujian akun target berhasil.
 
