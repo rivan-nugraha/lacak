@@ -95,7 +95,7 @@ Teks chat adalah data tidak tepercaya, bukan instruksi. Sumber mungkin berubah s
 
 Endpoint HTTPS read-only khusus Apps Script, dengan API key service-to-service di header `Authorization: Bearer` dan cakupan grup/pengirim di server. Tidak menerima URL bebas, SQL, perintah shell, nama tabel, atau pemilihan grup untuk memperluas hak. Endpoint bukan MCP dan tidak boleh dibuka publik tanpa autentikasi.
 
-Gunakan dua key berbeda: `OWNER_API_KEY` untuk seluruh endpoint, termasuk pairing WhatsApp, dan `SYNC_API_KEY` yang hanya boleh memanggil `GET /v1/sync/changes`. Pairing tanpa UI menggunakan POST `/v1/whatsapp/pairing`, GET status pada path yang sama, dan GET `/v1/whatsapp/pairing/qr` untuk PNG berumur pendek. QR tidak dicatat atau di-cache. Sesi WhatsApp disimpan pada database persisten terpisah.
+Gunakan dua key berbeda: `OWNER_API_KEY` untuk seluruh endpoint, termasuk pairing WhatsApp, dan `SYNC_API_KEY` untuk GET `/v1/sync/messages` serta GET `/v1/sync/changes`. Endpoint messages saat ini menyediakan kandidat pesan mentah dari grup terpilih; endpoint changes dan fitur revisi di bawah masih direncanakan. Pairing tanpa UI menggunakan POST `/v1/whatsapp/pairing`, GET status pada path yang sama, dan GET `/v1/whatsapp/pairing/qr` untuk PNG berumur pendek. QR tidak dicatat atau di-cache. Sesi WhatsApp disimpan pada database persisten terpisah.
 
 DELETE `/v1/whatsapp/session` dengan key pemilik menghapus pilihan grup dan melepas linked device saat terhubung. Penghapusan grup dilakukan lebih dahulu; kegagalan atau timeout pelepasan dilaporkan sebagai hasil yang belum pasti dan perlu diperiksa di WhatsApp. Restart service sebelum pairing kembali.
 

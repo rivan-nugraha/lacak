@@ -116,7 +116,7 @@ func NewRouter(keys config.APIKeys, pairing pairingService, groups groupStore, m
 		}
 		c.JSON(http.StatusOK, gin.H{"group_ids": result})
 	})
-	router.GET("/v1/whatsapp/messages", func(c *gin.Context) {
+	listMessages := func(c *gin.Context) {
 		after := int64(0)
 		limit := 50
 		query := c.Request.URL.Query()
@@ -151,7 +151,9 @@ func NewRouter(keys config.APIKeys, pairing pairingService, groups groupStore, m
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"messages": result, "next_cursor": strconv.FormatInt(next, 10), "has_more": hasMore})
-	})
+	}
+	router.GET("/v1/whatsapp/messages", listMessages)
+	router.GET("/v1/sync/messages", listMessages)
 	router.POST("/v1/whatsapp/groups/selected", func(c *gin.Context) {
 		groupChanges.Lock()
 		defer groupChanges.Unlock()
@@ -266,7 +268,7 @@ func protectAPI(keys config.APIKeys) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return
 		}
-		if !isOwner && (c.Request.Method != http.MethodGet || path != "/v1/sync/changes") {
+		if !isOwner && (c.Request.Method != http.MethodGet || (path != "/v1/sync/changes" && path != "/v1/sync/messages")) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 			return
 		}

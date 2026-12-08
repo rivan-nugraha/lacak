@@ -82,6 +82,13 @@ func TestMessagePaginationAndGroupFiltering(t *testing.T) {
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &page) != nil || len(page.Messages) != 1 || page.Messages[0].MessageID != "one" || !page.HasMore {
 		t.Fatalf("first page: %d %s", res.Code, res.Body.String())
 	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/sync/messages?limit=1", nil)
+	req.Header.Set("Authorization", "Bearer "+testKeys.Sync)
+	syncRes := httptest.NewRecorder()
+	router.ServeHTTP(syncRes, req)
+	if syncRes.Code != http.StatusOK || syncRes.Body.String() != res.Body.String() {
+		t.Fatalf("sync page differs: %d %s", syncRes.Code, syncRes.Body.String())
+	}
 	res = get("/v1/whatsapp/messages?limit=1&after=" + page.Next)
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &page) != nil || len(page.Messages) != 1 || page.Messages[0].MessageID != "two" || page.HasMore {
 		t.Fatalf("second page: %d %s", res.Code, res.Body.String())
@@ -97,6 +104,11 @@ func TestMessagePaginationAndGroupFiltering(t *testing.T) {
 	res = get("/v1/whatsapp/messages")
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &page) != nil || len(page.Messages) != 0 {
 		t.Fatalf("removed group: %d %s", res.Code, res.Body.String())
+	}
+	syncRes = httptest.NewRecorder()
+	router.ServeHTTP(syncRes, req)
+	if syncRes.Code != http.StatusOK || json.Unmarshal(syncRes.Body.Bytes(), &page) != nil || len(page.Messages) != 0 {
+		t.Fatalf("removed group in sync: %d %s", syncRes.Code, syncRes.Body.String())
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -149,6 +161,7 @@ func TestAuthorizationAndRoutes(t *testing.T) {
 		{"sync cannot change groups", "POST", "/v1/whatsapp/groups/selected", []string{"Bearer " + testKeys.Sync}, http.StatusForbidden},
 		{"sync cannot unregister", "DELETE", "/v1/whatsapp/session", []string{"Bearer " + testKeys.Sync}, http.StatusForbidden},
 		{"sync cannot write", "POST", "/v1/sync/changes", []string{"Bearer " + testKeys.Sync}, http.StatusForbidden},
+		{"sync cannot write messages", "POST", "/v1/sync/messages", []string{"Bearer " + testKeys.Sync}, http.StatusForbidden},
 		{"sync future read", "GET", "/v1/sync/changes", []string{"Bearer " + testKeys.Sync}, http.StatusNotFound},
 		{"sync cannot access unknown route", "GET", "/v1/other", []string{"Bearer " + testKeys.Sync}, http.StatusForbidden},
 		{"owner starts pairing", "POST", "/v1/whatsapp/pairing", []string{"Bearer " + testKeys.Owner}, http.StatusAccepted},

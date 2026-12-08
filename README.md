@@ -2,7 +2,7 @@
 
 Laporan Cepat Kondisi Wilayah adalah rancangan sistem untuk mengumpulkan laporan grup WhatsApp ke Google Sheets dan membantu operator merapikannya dengan Gemini.
 
-Backend Go masih tahap awal: konfigurasi, migrasi SQLite, endpoint health, pairing WhatsApp, pengaturan grup, dan penyimpanan kandidat laporan tersedia. Endpoint sinkronisasi, Apps Script, dan alur Gemini belum diimplementasikan.
+Backend Go masih tahap awal: konfigurasi, migrasi SQLite, pairing WhatsApp, pilihan grup, penyimpanan kandidat laporan, dan sinkronisasi pesan sumber tersedia. Alur Gemini dan sinkronisasi revisi belum diimplementasikan.
 
 ## Alur yang disepakati
 
@@ -121,7 +121,7 @@ Binary tersimpan di `bin/lacak`. Script tidak memasang binary ke lokasi systemd 
 ./bin/lacak serve
 ```
 
-Server menerapkan migrasi saat startup dan menyediakan `GET /healthz` pada `127.0.0.1:8080` secara default. Setelah berhasil mendengarkan, log menampilkan `APP_ENV` serta alamat dan port server tanpa mencetak API key. Endpoint sinkronisasi dan variabel konfigurasi lain dalam tabel di atas masih direncanakan. Untuk akses remote, tempatkan server di belakang TLS yang dikonfigurasi dengan benar; server ini belum menyediakan TLS.
+Server menerapkan migrasi saat startup dan menyediakan `GET /healthz` pada `127.0.0.1:8080` secara default. Setelah berhasil mendengarkan, log menampilkan `APP_ENV` serta alamat dan port server tanpa mencetak API key. Beberapa variabel konfigurasi lain dalam tabel di atas masih direncanakan. Untuk akses remote, tempatkan server di belakang TLS yang dikonfigurasi dengan benar; server ini belum menyediakan TLS.
 
 ## Pairing WhatsApp melalui API
 
@@ -133,7 +133,7 @@ Endpoint berikut memerlukan `Authorization: Bearer <OWNER_API_KEY>`:
 | GET `/v1/whatsapp/pairing` | Melihat status dan masa berlaku QR |
 | GET `/v1/whatsapp/pairing/qr` | Mengambil QR sebagai gambar PNG |
 
-`SYNC_API_KEY` tidak dapat mengakses endpoint WhatsApp. Key tersebut hanya diizinkan untuk `GET /v1/sync/changes`, yang belum diimplementasikan. Semua respons `/v1` menggunakan `Cache-Control: no-store`; proxy juga tidak boleh menyimpan respons atau log header Authorization.
+`SYNC_API_KEY` tidak dapat mengakses endpoint WhatsApp. Key tersebut diizinkan untuk `GET /v1/sync/messages` dan `GET /v1/sync/changes`; endpoint changes belum diimplementasikan. Semua respons `/v1` menggunakan `Cache-Control: no-store`; proxy juga tidak boleh menyimpan respons atau log header Authorization.
 
 Contoh dari komputer tepercaya, dengan `BASE_URL` berupa endpoint HTTPS deployment:
 
@@ -177,7 +177,28 @@ Satu pesan disimpan sekali berdasarkan akun, ID grup, dan ID pesan WhatsApp, ter
 
 Di Bruno, gunakan `GET /v1/whatsapp/messages?limit=50` dengan header `Authorization: Bearer <OWNER_API_KEY>`. Respons memiliki `messages` (berisi `id`, `group_id`, `message_id`, `timestamp`, `text`), `next_cursor`, dan `has_more`. Untuk halaman berikutnya gunakan `GET /v1/whatsapp/messages?limit=50&after=NEXT_CURSOR`, ulangi sampai `has_more` bernilai `false`. Batas `limit` adalah 1-100; default 50. Simpan `next_cursor` bila ingin mengambil pesan baru yang tersimpan kemudian. Jika grup dihapus lalu dipilih kembali, mulai lagi dari awal untuk melihat pesan lama grup tersebut yang mungkin berada sebelum cursor. Endpoint ini hanya untuk owner, bukan endpoint sinkronisasi Apps Script, dan tidak mencakup revisi atau penghapusan.
 
-Jalankan `go mod verify`, `go vet ./...`, `go test -race ./...`, `go build -o bin/lacak ./cmd/lacak`, dan `govulncheck ./...` untuk memeriksa backend. Uji Apps Script serta alur Gemini dengan data sintetis setelah tersedia. Jangan mengklaim integrasi selesai sebelum pengujian akun target berhasil.
+## Google Apps Script
+
+Script ini menyalin kandidat pesan mentah ke tab `LACAK_SUMBER`, bukan membuat laporan terstruktur atau memanggil Gemini. Deploy dan restart backend terbaru terlebih dahulu. Uji `GET /v1/sync/messages?limit=1` di Bruno memakai `Authorization: Bearer <SYNC_API_KEY>`; endpoint memakai format respons dan batas halaman yang sama dengan endpoint owner.
+
+1. Buka spreadsheet sumber yang aksesnya dibatasi, lalu **Extensions > Apps Script**. Salin isi [`apps-script/Code.gs`](apps-script/Code.gs) ke editor.
+2. Pada **Project Settings**, aktifkan tampilan file manifest `appsscript.json`, lalu samakan isinya dengan [`apps-script/appsscript.json`](apps-script/appsscript.json). Simpan. Sheets API harus aktif pada Google Cloud project yang terkait dengan Apps Script; bila diminta, gunakan project Cloud standar dan aktifkan Google Sheets API di sana.
+3. Di **Project Settings > Script Properties**, tambahkan:
+   - `LACAK_BASE_URL`: URL HTTPS backend tanpa slash akhir atau path, misalnya `https://lacak.example`.
+   - `LACAK_SYNC_API_KEY`: nilai `SYNC_API_KEY`, bukan owner key.
+   - `LACAK_SPREADSHEET_ID`: ID pada URL spreadsheet, bagian di antara `/d/` dan `/edit`.
+4. Pilih fungsi `sinkronkanLacak`, jalankan secara manual, dan berikan izin Google yang diminta. Periksa tab `LACAK_SUMBER` dan coba dengan laporan sintetis. Script project editor dapat membaca Script Properties, sehingga akses editor harus dibatasi.
+5. Di **Triggers**, tambahkan trigger berbasis waktu untuk `sinkronkanLacak` sesuai kebutuhan. Periksa riwayat eksekusi setelah trigger berjalan.
+
+Script memakai lock dan menulis nilai dengan Sheets API `RAW`, kemudian memverifikasi halaman sebelum menyimpan cursor. Jika penulisan timeout, jalankan lagi: ID yang sudah tertulis diperiksa sebelum menambah baris. Jika ID duplikat atau isi sumber diubah, sinkronisasi berhenti untuk rekonsiliasi. Jangan edit, hapus, urutkan fisik, atau tambahkan data ke tab sumber; gunakan filter view atau tab lain. Jangan jalankan salinan project lain pada tab yang sama.
+
+Setelah satu putaran selesai, script mulai lagi dari awal pada putaran berikutnya agar pesan lama grup yang dipilih kembali dapat ditemukan. Ini memerlukan pembacaan ulang semua halaman dan bisa memakan waktu atau kuota saat data membesar. Bila satu eksekusi mencapai batas waktu internal, putaran dilanjutkan pada trigger berikutnya. Status waktu sukses dan waktu kesalahan terakhir tersedia di Script Properties sebagai `LACAK_LAST_SUCCESS` dan `LACAK_LAST_ERROR`.
+
+Grup yang dihapus dari pilihan tidak lagi dikirim backend, **tetapi baris yang sudah ada di spreadsheet tidak otomatis dihapus**. Kelola salinannya secara manual sesuai kebutuhan privasi. Sinkronisasi ini tidak memproses edit, penghapusan, media, atau tombstone, dan bukan implementasi `/v1/sync/changes` di PRD.
+
+Untuk memakai URL backend atau spreadsheet lain, nonaktifkan trigger dan periksa bahwa tujuan baru aman. Hapus Script Properties `LACAK_BINDING` dan `LACAK_CURSOR`, lalu jalankan secara manual untuk bootstrap ulang. Gunakan tab sumber kosong atau data sumber yang cocok; jangan menghapus cursor saat sinkronisasi berjalan.
+
+Jalankan `go vet ./...`, `go test -race ./...`, `go build -o bin/lacak ./cmd/lacak`, dan `node --test apps-script/Code.test.js` untuk memeriksa backend dan logika Apps Script. Pengujian nyata di Google Sheets dan alur Gemini tetap diperlukan.
 
 ## Referensi
 
