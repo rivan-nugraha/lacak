@@ -118,6 +118,62 @@ func TestMessagePaginationAndGroupFiltering(t *testing.T) {
 	}
 }
 
+func TestSyncPhotosAuthorizationAndScope(t *testing.T) {
+	ctx := context.Background()
+	db, err := repository.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := repository.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	groups := repository.NewGroups(db)
+	msgs := repository.NewMessages(db)
+	if err := groups.Add(ctx, "123@g.us"); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(1000, 0)
+	if err := msgs.Save(ctx, repository.IncomingMessage{AccountID: "a", GroupID: "123@g.us", MessageID: "report", Sender: "sender", Timestamp: at, Text: "report"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := msgs.SavePhoto(ctx, repository.IncomingPhoto{AccountID: "a", GroupID: "123@g.us", MessageID: "photo", Sender: "sender", Timestamp: at, MIME: "image/png", SHA256: "hash", Content: []byte("photo")}); err != nil {
+		t.Fatal(err)
+	}
+	router := NewRouter(testKeys, fakePairing{}, groups, msgs)
+	get := func(path, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		return res
+	}
+	res := get("/v1/sync/photos", testKeys.Sync)
+	var page struct {
+		Photos []repository.Photo `json:"photos"`
+	}
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &page) != nil || len(page.Photos) != 1 {
+		t.Fatalf("list photos: %d %s", res.Code, res.Body.String())
+	}
+	path := "/v1/sync/photos/" + page.Photos[0].ID + "/content"
+	res = get(path, testKeys.Sync)
+	if res.Code != http.StatusOK || res.Body.String() != "photo" || res.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("photo content: %d %s", res.Code, res.Body.String())
+	}
+	if res := get(path, "invalid"); res.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized photo access: %d", res.Code)
+	}
+	if res := get("/v1/sync/photos/not-a-uuid/content", testKeys.Sync); res.Code != http.StatusBadRequest {
+		t.Fatalf("invalid photo ID: %d", res.Code)
+	}
+	if err := groups.Remove(ctx, "123@g.us"); err != nil {
+		t.Fatal(err)
+	}
+	if res := get(path, testKeys.Sync); res.Code != http.StatusNotFound {
+		t.Fatalf("removed photo access: %d", res.Code)
+	}
+}
+
 type fakePairing struct {
 	err       error
 	qr        string

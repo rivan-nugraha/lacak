@@ -10,21 +10,23 @@ import (
 )
 
 type Message struct {
-	ID        string `json:"id"`
-	GroupID   string `json:"group_id"`
-	MessageID string `json:"message_id"`
-	Timestamp string `json:"timestamp"`
-	Text      string `json:"text"`
-	cursor    int64
+	ID         string `json:"id"`
+	GroupID    string `json:"group_id"`
+	MessageID  string `json:"message_id"`
+	Timestamp  string `json:"timestamp"`
+	Text       string `json:"text"`
+	SenderName string `json:"sender_name"`
+	cursor     int64
 }
 
 type IncomingMessage struct {
-	AccountID string
-	GroupID   string
-	MessageID string
-	Sender    string
-	Timestamp time.Time
-	Text      string
+	AccountID  string
+	GroupID    string
+	MessageID  string
+	Sender     string
+	SenderName string
+	Timestamp  time.Time
+	Text       string
 }
 
 type Messages struct {
@@ -46,12 +48,12 @@ func (m *Messages) IsSelected(ctx context.Context, groupID string) (bool, error)
 
 func (m *Messages) Save(ctx context.Context, msg IncomingMessage) error {
 	_, err := m.db.ExecContext(ctx, `INSERT INTO source_messages
-		(id, account_id, chat_jid, message_id, sender_identity, timestamp_utc, text_original, received_at)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?
+		(id, account_id, chat_jid, message_id, sender_identity, timestamp_utc, text_original, received_at, sender_name)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
 		WHERE EXISTS (SELECT 1 FROM allowed_groups WHERE group_jid = ?)
 		ON CONFLICT(account_id, chat_jid, message_id) DO NOTHING`,
 		uuid.NewString(), msg.AccountID, msg.GroupID, msg.MessageID, msg.Sender,
-		msg.Timestamp.UTC().Format(time.RFC3339Nano), msg.Text, time.Now().UTC().Format(time.RFC3339Nano), msg.GroupID)
+		msg.Timestamp.UTC().Format(time.RFC3339Nano), msg.Text, time.Now().UTC().Format(time.RFC3339Nano), msg.SenderName, msg.GroupID)
 	if err != nil {
 		return fmt.Errorf("save source message: %w", err)
 	}
@@ -59,7 +61,7 @@ func (m *Messages) Save(ctx context.Context, msg IncomingMessage) error {
 }
 
 func (m *Messages) List(ctx context.Context, after int64, limit int) ([]Message, int64, bool, error) {
-	rows, err := m.db.QueryContext(ctx, `SELECT s.rowid, s.id, s.chat_jid, s.message_id, s.timestamp_utc, s.text_original
+	rows, err := m.db.QueryContext(ctx, `SELECT s.rowid, s.id, s.chat_jid, s.message_id, s.timestamp_utc, s.text_original, s.sender_name
 		FROM source_messages s
 		WHERE s.rowid > ? AND EXISTS (SELECT 1 FROM allowed_groups g WHERE g.group_jid = s.chat_jid)
 		ORDER BY s.rowid LIMIT ?`, after, limit+1)
@@ -72,7 +74,7 @@ func (m *Messages) List(ctx context.Context, after int64, limit int) ([]Message,
 	hasMore := false
 	for rows.Next() {
 		var msg Message
-		if err := rows.Scan(&msg.cursor, &msg.ID, &msg.GroupID, &msg.MessageID, &msg.Timestamp, &msg.Text); err != nil {
+		if err := rows.Scan(&msg.cursor, &msg.ID, &msg.GroupID, &msg.MessageID, &msg.Timestamp, &msg.Text, &msg.SenderName); err != nil {
 			return nil, after, false, fmt.Errorf("read source message: %w", err)
 		}
 		if len(messages) == limit {

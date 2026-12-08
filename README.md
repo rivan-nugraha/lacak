@@ -133,7 +133,7 @@ Endpoint berikut memerlukan `Authorization: Bearer <OWNER_API_KEY>`:
 | GET `/v1/whatsapp/pairing` | Melihat status dan masa berlaku QR |
 | GET `/v1/whatsapp/pairing/qr` | Mengambil QR sebagai gambar PNG |
 
-`SYNC_API_KEY` tidak dapat mengakses endpoint WhatsApp. Key tersebut diizinkan untuk `GET /v1/sync/messages` dan `GET /v1/sync/changes`; endpoint changes belum diimplementasikan. Semua respons `/v1` menggunakan `Cache-Control: no-store`; proxy juga tidak boleh menyimpan respons atau log header Authorization.
+`SYNC_API_KEY` tidak dapat mengakses endpoint WhatsApp. Key tersebut diizinkan untuk GET `/v1/sync/messages`, `/v1/sync/photos`, `/v1/sync/photos/{id}/content`, dan `/v1/sync/changes`; endpoint changes belum diimplementasikan. Semua respons `/v1` menggunakan `Cache-Control: no-store`; proxy juga tidak boleh menyimpan respons atau log header Authorization.
 
 Contoh dari komputer tepercaya, dengan `BASE_URL` berupa endpoint HTTPS deployment:
 
@@ -169,34 +169,43 @@ Pilihan disimpan di database domain dan tetap ada setelah restart. Daftar kosong
 
 ## Mengambil kandidat laporan
 
-Backend menyimpan pesan dari semua anggota grup yang dipilih jika mengandung judul `LAPORAN CEPAT KONDISI WILAYAH`, atau setidaknya tiga label berbeda dari format pada PRD. Deteksi ini sederhana dan bisa melewatkan laporan yang memakai format berbeda atau menangkap pesan lain yang cocok. Teks dan caption foto/video disimpan apa adanya, maksimal 20.000 karakter; media tidak diunduh. Pesan sekali lihat dan edit tidak diproses. Pesan sementara yang cocok dapat tetap tersimpan setelah kedaluwarsa di WhatsApp; penghapusan di WhatsApp tidak otomatis menghapus salinan backend.
+Backend menyimpan pesan dari semua anggota grup yang dipilih jika mengandung judul `LAPORAN CEPAT KONDISI WILAYAH`, atau setidaknya tiga label berbeda dari format pada PRD. Deteksi ini sederhana dan bisa melewatkan laporan yang memakai format berbeda atau menangkap pesan lain yang cocok. Teks dan caption foto/video disimpan apa adanya, maksimal 20.000 karakter. Pesan sekali lihat dan edit tidak diproses. Pesan sementara yang cocok dapat tetap tersimpan setelah kedaluwarsa di WhatsApp; penghapusan di WhatsApp tidak otomatis menghapus salinan backend.
+
+Nama profil (`sender_name`) diambil dari informasi pesan WhatsApp bila tersedia. Nama bisa kosong, berubah, atau tidak unik; bukan identitas yang digunakan untuk pencocokan. Nama pesan lama yang sudah tersimpan tetap kosong jika sebelumnya tidak tersedia.
+
+### Foto laporan
+
+Foto JPEG, PNG, atau WebP dari grup terpilih dipasangkan jika membalas laporan dari pengirim yang sama, atau jika terdapat tepat satu laporan dari pengirim yang sama pada grup tersebut dalam 10 menit sebelum waktu foto. Caption foto yang merupakan laporan terhubung ke dirinya sendiri. Jika beberapa laporan cocok, foto disimpan sebagai `UNASSIGNED` tanpa memilih laporan; pemeriksaan dan pemasangan manual belum tersedia. Foto tanpa kandidat laporan yang sudah tersimpan tidak diunduh. Pencocokan otomatis hanya mempertimbangkan laporan yang sudah diterima saat itu, sehingga laporan yang terlambat masuk dapat membuat hasil tidak cocok atau foto terlewat. Perbedaan identitas LID/nomor tanpa identitas alternatif juga dapat membuat foto terlewat. Gunakan reply langsung ke laporan dan periksa hasilnya.
+
+Maksimum 20 MiB per foto dan 10 foto yang terhubung per laporan. Video belum diunduh. Foto disimpan di database domain dan disalin ke Drive oleh Apps Script; backup database mencakup foto. Data dan file sementara backend harus dilindungi, serta kapasitas disk dan log error harus dipantau. Gagal unduh atau validasi dicatat tanpa isi chat; pengiriman ulang terutama untuk riwayat tidak dijamin. WhatsApp tidak menjamin riwayat atau file media lama masih tersedia.
 
 Pesan baru diproses saat backend terhubung. Riwayat yang dikirim WhatsApp setelah listener aktif juga dicoba, tetapi riwayat yang sudah lewat atau diterima sebelum grup dipilih tidak dijamin tersedia. Kegagalan penyimpanan dicatat tanpa isi chat; WhatsApp tidak menjamin pengiriman ulang riwayat yang gagal disimpan. Pantau log dan uji dengan pesan sintetis setelah deploy.
 
 Satu pesan disimpan sekali berdasarkan akun, ID grup, dan ID pesan WhatsApp, termasuk saat event diulang atau server restart. Grup yang dihapus dari pilihan tidak lagi diproses atau ditampilkan, tetapi pesan yang sebelumnya disimpan tidak dihapus.
 
-Di Bruno, gunakan `GET /v1/whatsapp/messages?limit=50` dengan header `Authorization: Bearer <OWNER_API_KEY>`. Respons memiliki `messages` (berisi `id`, `group_id`, `message_id`, `timestamp`, `text`), `next_cursor`, dan `has_more`. Untuk halaman berikutnya gunakan `GET /v1/whatsapp/messages?limit=50&after=NEXT_CURSOR`, ulangi sampai `has_more` bernilai `false`. Batas `limit` adalah 1-100; default 50. Simpan `next_cursor` bila ingin mengambil pesan baru yang tersimpan kemudian. Jika grup dihapus lalu dipilih kembali, mulai lagi dari awal untuk melihat pesan lama grup tersebut yang mungkin berada sebelum cursor. Endpoint ini hanya untuk owner, bukan endpoint sinkronisasi Apps Script, dan tidak mencakup revisi atau penghapusan.
+Di Bruno, gunakan `GET /v1/whatsapp/messages?limit=50` dengan header `Authorization: Bearer <OWNER_API_KEY>`. Respons memiliki `messages` (berisi `id`, `group_id`, `message_id`, `timestamp`, `text`, `sender_name`), `next_cursor`, dan `has_more`. Untuk halaman berikutnya gunakan `GET /v1/whatsapp/messages?limit=50&after=NEXT_CURSOR`, ulangi sampai `has_more` bernilai `false`. Batas `limit` adalah 1-100; default 50. Simpan `next_cursor` bila ingin mengambil pesan baru yang tersimpan kemudian. Jika grup dihapus lalu dipilih kembali, mulai lagi dari awal untuk melihat pesan lama grup tersebut yang mungkin berada sebelum cursor. Endpoint ini hanya untuk owner, bukan endpoint sinkronisasi Apps Script, dan tidak mencakup revisi atau penghapusan.
 
 ## Google Apps Script
 
-Script ini menyalin kandidat pesan mentah ke tab `LACAK_SUMBER`, bukan membuat laporan terstruktur atau memanggil Gemini. Deploy dan restart backend terbaru terlebih dahulu. Uji `GET /v1/sync/messages?limit=1` di Bruno memakai `Authorization: Bearer <SYNC_API_KEY>`; endpoint memakai format respons dan batas halaman yang sama dengan endpoint owner.
+Script ini menyalin kandidat pesan ke tab `LACAK_SUMBER` dan foto ke folder Drive serta tab `LACAK_FOTO`, bukan membuat laporan terstruktur atau memanggil Gemini. Deploy dan restart backend terbaru terlebih dahulu. Uji `GET /v1/sync/messages?limit=1` dan `GET /v1/sync/photos?limit=1` di Bruno memakai `Authorization: Bearer <SYNC_API_KEY>`.
 
-1. Buka spreadsheet sumber yang aksesnya dibatasi, lalu **Extensions > Apps Script**. Salin isi [`apps-script/Code.gs`](apps-script/Code.gs) ke editor.
-2. Pada **Project Settings**, aktifkan tampilan file manifest `appsscript.json`, lalu samakan isinya dengan [`apps-script/appsscript.json`](apps-script/appsscript.json). Simpan. Sheets API harus aktif pada Google Cloud project yang terkait dengan Apps Script; bila diminta, gunakan project Cloud standar dan aktifkan Google Sheets API di sana.
+1. Buka spreadsheet sumber yang aksesnya dibatasi, lalu **Extensions > Apps Script**. Salin isi [`apps-script/Code.gs`](apps-script/Code.gs) ke editor dan buat file script kedua berisi [`apps-script/Photos.gs`](apps-script/Photos.gs).
+2. Pada **Project Settings**, aktifkan tampilan file manifest `appsscript.json`, lalu samakan isinya dengan [`apps-script/appsscript.json`](apps-script/appsscript.json). Simpan. Tambahkan layanan Google Sheets API dan Google Drive API melalui **Services > +**. Jika memakai Cloud project standar, aktifkan juga kedua API pada Cloud project tersebut. Izin Drive penuh diminta untuk mengunggah foto ke folder yang dipilih.
 3. Di **Project Settings > Script Properties**, tambahkan:
    - `LACAK_BASE_URL`: URL HTTPS backend tanpa slash akhir atau path, misalnya `https://lacak.example`.
    - `LACAK_SYNC_API_KEY`: nilai `SYNC_API_KEY`, bukan owner key.
    - `LACAK_SPREADSHEET_ID`: ID pada URL spreadsheet, bagian di antara `/d/` dan `/edit`.
+   - `LACAK_DRIVE_FOLDER_ID`: ID folder Google Drive tujuan pada URL `drive.google.com/drive/folders/ID_FOLDER`. Gunakan folder privat di My Drive yang aksesnya dibatasi; Shared Drive belum didukung. Izin folder menentukan siapa yang dapat melihat foto.
 4. Pilih fungsi `sinkronkanLacak`, jalankan secara manual, dan berikan izin Google yang diminta. Periksa tab `LACAK_SUMBER` dan coba dengan laporan sintetis. Script project editor dapat membaca Script Properties, sehingga akses editor harus dibatasi.
 5. Di **Triggers**, tambahkan trigger berbasis waktu untuk `sinkronkanLacak` sesuai kebutuhan. Periksa riwayat eksekusi setelah trigger berjalan.
 
-Script memakai lock dan menulis nilai dengan Sheets API `RAW`, kemudian memverifikasi halaman sebelum menyimpan cursor. Jika penulisan timeout, jalankan lagi: ID yang sudah tertulis diperiksa sebelum menambah baris. Jika ID duplikat atau isi sumber diubah, sinkronisasi berhenti untuk rekonsiliasi. Jangan edit, hapus, urutkan fisik, atau tambahkan data ke tab sumber; gunakan filter view atau tab lain. Jangan jalankan salinan project lain pada tab yang sama.
+Script memakai lock dan menulis nilai dengan Sheets API `RAW`, kemudian memverifikasi halaman sebelum menyimpan cursor. Foto memakai ID Drive yang ditetapkan sebelum upload dan diverifikasi dengan checksum, sehingga hasil upload yang belum pasti dapat diperiksa saat retry. Jika ID duplikat atau isi sumber diubah, sinkronisasi berhenti untuk rekonsiliasi. Jangan edit, hapus, urutkan fisik, atau tambahkan data ke tab `LACAK_SUMBER` dan `LACAK_FOTO`; gunakan filter view atau tab lain. Jangan jalankan salinan project lain pada tab yang sama.
 
 Setelah satu putaran selesai, script mulai lagi dari awal pada putaran berikutnya agar pesan lama grup yang dipilih kembali dapat ditemukan. Ini memerlukan pembacaan ulang semua halaman dan bisa memakan waktu atau kuota saat data membesar. Bila satu eksekusi mencapai batas waktu internal, putaran dilanjutkan pada trigger berikutnya. Status waktu sukses dan waktu kesalahan terakhir tersedia di Script Properties sebagai `LACAK_LAST_SUCCESS` dan `LACAK_LAST_ERROR`.
 
-Grup yang dihapus dari pilihan tidak lagi dikirim backend, **tetapi baris yang sudah ada di spreadsheet tidak otomatis dihapus**. Kelola salinannya secara manual sesuai kebutuhan privasi. Sinkronisasi ini tidak memproses edit, penghapusan, media, atau tombstone, dan bukan implementasi `/v1/sync/changes` di PRD.
+Grup yang dihapus dari pilihan tidak lagi dikirim backend, **tetapi baris spreadsheet dan foto Drive yang sudah tersalin tidak otomatis dihapus**. Kelola salinannya secara manual sesuai kebutuhan privasi. Link Drive memerlukan akses folder/file; script tidak menjadikannya publik. Sinkronisasi ini tidak memproses edit, penghapusan, video, atau tombstone, dan bukan implementasi `/v1/sync/changes` di PRD.
 
-Untuk memakai URL backend atau spreadsheet lain, nonaktifkan trigger dan periksa bahwa tujuan baru aman. Hapus Script Properties `LACAK_BINDING` dan `LACAK_CURSOR`, lalu jalankan secara manual untuk bootstrap ulang. Gunakan tab sumber kosong atau data sumber yang cocok; jangan menghapus cursor saat sinkronisasi berjalan.
+Untuk memakai URL backend, spreadsheet, atau folder Drive lain, nonaktifkan trigger dan periksa bahwa tujuan baru aman. Hapus Script Properties `LACAK_BINDING`, `LACAK_FOLDER_BINDING`, `LACAK_CURSOR`, `LACAK_PHOTO_CURSOR`, dan `LACAK_PHASE`, lalu jalankan secara manual untuk bootstrap ulang. Rekonsiliasi dulu properti `LACAK_FILE_...` dari upload yang belum selesai; jangan menghapusnya tanpa memeriksa file Drive karena dapat membuat duplikat. Gunakan tab sumber kosong atau data sumber yang cocok; jangan menghapus cursor saat sinkronisasi berjalan.
 
 Jalankan `go vet ./...`, `go test -race ./...`, `go build -o bin/lacak ./cmd/lacak`, dan `node --test apps-script/Code.test.js` untuk memeriksa backend dan logika Apps Script. Pengujian nyata di Google Sheets dan alur Gemini tetap diperlukan.
 

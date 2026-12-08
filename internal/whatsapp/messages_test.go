@@ -1,8 +1,11 @@
 package whatsapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,7 +80,7 @@ func TestMessageCaptureAndDeduplication(t *testing.T) {
 		t.Fatal("ordinary message failed")
 	}
 	msg.Info.ID = "caption"
-	msg.Message = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("• Kecamatan: A\n• Kelurahan: B\n• Status Kondisi: AMAN")}}
+	msg.Message = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String("• Kecamatan: A\n• Kelurahan: B\n• Status Kondisi: AMAN")}}
 	if !receiver.handle(msg) {
 		t.Fatal("caption failed")
 	}
@@ -125,6 +128,15 @@ func (s failingMessageStore) IsSelected(context.Context, string) (bool, error) {
 func (failingMessageStore) Save(context.Context, repository.IncomingMessage) error {
 	return errors.New("db failure")
 }
+func (failingMessageStore) PhotoKnown(context.Context, string, string, string) (bool, error) {
+	return false, errors.New("db failure")
+}
+func (failingMessageStore) HasPhotoCandidate(context.Context, repository.IncomingPhoto) (bool, error) {
+	return false, errors.New("db failure")
+}
+func (failingMessageStore) SavePhoto(context.Context, repository.IncomingPhoto) error {
+	return errors.New("db failure")
+}
 
 func TestMessageStorageFailure(t *testing.T) {
 	account := types.NewJID("101", types.DefaultUserServer)
@@ -141,5 +153,70 @@ func TestMessageStorageFailure(t *testing.T) {
 	receiver.store = failingMessageStore{selected: true}
 	if receiver.handle(msg) {
 		t.Fatal("insert failure must not report success")
+	}
+}
+
+func TestPhotoReceptionAndSenderName(t *testing.T) {
+	ctx := context.Background()
+	db, err := repository.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("streaming limit", func(t *testing.T) {
+		file, err := os.CreateTemp(t.TempDir(), "photo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		dst := &boundedFile{File: file, limit: 16}
+		source := io.TeeReader(bytes.NewReader(make([]byte, 17)), io.Discard)
+		if _, err := io.Copy(dst, source); err == nil {
+			t.Fatal("streaming beyond the limit must fail")
+		}
+		info, err := file.Stat()
+		if err != nil || info.Size() > 16 {
+			t.Fatalf("file exceeded limit: %v, %v", info, err)
+		}
+	})
+	t.Cleanup(func() { _ = db.Close() })
+	if err := repository.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	group := types.NewJID("123", types.GroupServer)
+	if err := repository.NewGroups(db).Add(ctx, group.String()); err != nil {
+		t.Fatal(err)
+	}
+	account := types.NewJID("101", types.DefaultUserServer)
+	messagesRepo := repository.NewMessages(db)
+	data := []byte("\x89PNG\r\n\x1a\nsynthetic image content")
+	downloads := 0
+	receiver := messageReceiver{store: messagesRepo, wa: &whatsmeow.Client{Store: &store.Device{ID: &account}}, ctx: ctx,
+		downloadPhoto: func(_ context.Context, _ *waE2E.ImageMessage, file whatsmeow.File) error {
+			downloads++
+			_, err := file.Write(data)
+			return err
+		}}
+	source := types.MessageSource{Chat: group, Sender: types.NewJID("102", types.HiddenUserServer), IsGroup: true}
+	report := &events.Message{Info: types.MessageInfo{MessageSource: source, ID: "report", PushName: "Nama A", Timestamp: time.Unix(1000, 0)},
+		Message: &waE2E.Message{Conversation: proto.String("LAPORAN CEPAT KONDISI WILAYAH")}}
+	if !receiver.handle(report) {
+		t.Fatal("report failed")
+	}
+	photo := &events.Message{Info: types.MessageInfo{MessageSource: source, ID: "photo", Timestamp: time.Unix(1010, 0)},
+		Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{FileLength: proto.Uint64(uint64(len(data))), Mimetype: proto.String("image/png")}}}
+	if !receiver.handle(photo) || !receiver.handle(photo) || downloads != 1 {
+		t.Fatalf("duplicate photo downloaded again: %d", downloads)
+	}
+	photos, _, _, err := messagesRepo.ListPhotos(ctx, 0, 10)
+	messages, _, _, msgErr := messagesRepo.List(ctx, 0, 10)
+	if err != nil || msgErr != nil || len(photos) != 1 || len(messages) != 1 || photos[0].SourceID == nil ||
+		*photos[0].SourceID != messages[0].ID || messages[0].SenderName != "Nama A" {
+		t.Fatalf("unexpected result: photos=%v messages=%v errors=%v,%v", photos, messages, err, msgErr)
+	}
+	photo.Info.Chat = types.NewJID("456", types.GroupServer)
+	photo.Info.ID = "other"
+	if !receiver.handle(photo) || downloads != 1 {
+		t.Fatal("photo from unselected group was downloaded")
 	}
 }

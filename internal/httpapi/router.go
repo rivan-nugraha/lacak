@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow/types"
 
@@ -40,6 +42,8 @@ type groupStore interface {
 
 type messageStore interface {
 	List(context.Context, int64, int) ([]repository.Message, int64, bool, error)
+	ListPhotos(context.Context, int64, int) ([]repository.Photo, int64, bool, error)
+	PhotoContent(context.Context, string) ([]byte, string, error)
 }
 
 func NewRouter(keys config.APIKeys, pairing pairingService, groups groupStore, messages messageStore) http.Handler {
@@ -154,6 +158,57 @@ func NewRouter(keys config.APIKeys, pairing pairingService, groups groupStore, m
 	}
 	router.GET("/v1/whatsapp/messages", listMessages)
 	router.GET("/v1/sync/messages", listMessages)
+	router.GET("/v1/sync/photos", func(c *gin.Context) {
+		values := c.Request.URL.Query()
+		if len(values["after"]) > 1 || len(values["limit"]) > 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_pagination"})
+			return
+		}
+		after := int64(0)
+		limit := 50
+		var err error
+		if values.Has("after") {
+			after, err = strconv.ParseInt(values.Get("after"), 10, 64)
+			if err != nil || after < 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_after"})
+				return
+			}
+		}
+		if values.Has("limit") {
+			limit, err = strconv.Atoi(values.Get("limit"))
+			if err != nil || limit < 1 || limit > 100 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_limit"})
+				return
+			}
+		}
+		photos, next, hasMore, err := messages.ListPhotos(c.Request.Context(), after, limit)
+		if err != nil {
+			log.Print("photo database operation failed")
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "photo_storage_failed"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"photos": photos, "next_cursor": strconv.FormatInt(next, 10), "has_more": hasMore})
+	})
+	router.GET("/v1/sync/photos/:id/content", func(c *gin.Context) {
+		id := c.Param("id")
+		parsed, err := uuid.Parse(id)
+		if err != nil || parsed.String() != id {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_photo_id"})
+			return
+		}
+		data, mime, err := messages.PhotoContent(c.Request.Context(), id)
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "photo_not_found"})
+			return
+		}
+		if err != nil {
+			log.Print("photo database operation failed")
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "photo_storage_failed"})
+			return
+		}
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(http.StatusOK, mime, data)
+	})
 	router.POST("/v1/whatsapp/groups/selected", func(c *gin.Context) {
 		groupChanges.Lock()
 		defer groupChanges.Unlock()
@@ -268,7 +323,8 @@ func protectAPI(keys config.APIKeys) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return
 		}
-		if !isOwner && (c.Request.Method != http.MethodGet || (path != "/v1/sync/changes" && path != "/v1/sync/messages")) {
+		photoContent := strings.HasPrefix(path, "/v1/sync/photos/") && strings.HasSuffix(path, "/content") && strings.Count(path, "/") == 5
+		if !isOwner && (c.Request.Method != http.MethodGet || (path != "/v1/sync/changes" && path != "/v1/sync/messages" && path != "/v1/sync/photos" && !photoContent)) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 			return
 		}

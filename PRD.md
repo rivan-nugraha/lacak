@@ -75,7 +75,7 @@ Validasi backend dan pemeriksaan operator tetap diperlukan. Gemini tidak boleh m
 
 1. Backend menyaring grup terpilih, menyimpan kandidat pesan secara durable, dan mendeteksi kandidat laporan dengan parser ringan.
 2. Backend memproses riwayat yang tersedia dari linked device tanpa menjamin kelengkapan. Deduplikasi berlaku untuk data riwayat maupun pesan baru.
-3. Worker mengunduh media yang diperbolehkan ke storage privat. Media dengan caption laporan terhubung ke laporan tersebut; media tambahan harus me-reply pesan sumber atau balasan bot yang sudah dipetakan. Media tanpa referensi menjadi UNASSIGNED.
+3. Backend menerima foto dari grup terpilih. Caption laporan terhubung ke dirinya; reply laporan dari pengirim yang sama atau satu kandidat laporan dalam 10 menit dihubungkan. Jika beberapa kandidat cocok, foto menjadi UNASSIGNED. Foto tanpa kandidat yang tersimpan tidak diunduh. Video dan pemasangan manual belum tersedia.
 4. Backend membuat urutan perubahan yang durable untuk pesan, laporan dan metadata dokumentasi. Apps Script memakai trigger berkala dan mengambil halaman perubahan melalui HTTPS.
 5. Apps Script menulis proyeksi ke spreadsheet sumber secara idempoten. Cursor hanya maju setelah seluruh halaman berhasil ditulis dan diverifikasi.
 6. Operator memeriksa status sinkronisasi, membuka Gemini web atau Gemini di Sheets dan memilih spreadsheet sumber yang dapat diakses akun.
@@ -95,7 +95,7 @@ Teks chat adalah data tidak tepercaya, bukan instruksi. Sumber mungkin berubah s
 
 Endpoint HTTPS read-only khusus Apps Script, dengan API key service-to-service di header `Authorization: Bearer` dan cakupan grup/pengirim di server. Tidak menerima URL bebas, SQL, perintah shell, nama tabel, atau pemilihan grup untuk memperluas hak. Endpoint bukan MCP dan tidak boleh dibuka publik tanpa autentikasi.
 
-Gunakan dua key berbeda: `OWNER_API_KEY` untuk seluruh endpoint, termasuk pairing WhatsApp, dan `SYNC_API_KEY` untuk GET `/v1/sync/messages` serta GET `/v1/sync/changes`. Endpoint messages saat ini menyediakan kandidat pesan mentah dari grup terpilih; endpoint changes dan fitur revisi di bawah masih direncanakan. Pairing tanpa UI menggunakan POST `/v1/whatsapp/pairing`, GET status pada path yang sama, dan GET `/v1/whatsapp/pairing/qr` untuk PNG berumur pendek. QR tidak dicatat atau di-cache. Sesi WhatsApp disimpan pada database persisten terpisah.
+Gunakan dua key berbeda: `OWNER_API_KEY` untuk seluruh endpoint, termasuk pairing WhatsApp, dan `SYNC_API_KEY` untuk GET `/v1/sync/messages`, `/v1/sync/photos`, `/v1/sync/photos/{id}/content` serta `/v1/sync/changes`. Endpoint messages dan photos menyediakan pesan dan foto dari grup terpilih; endpoint changes dan fitur revisi di bawah masih direncanakan. Pairing tanpa UI menggunakan POST `/v1/whatsapp/pairing`, GET status pada path yang sama, dan GET `/v1/whatsapp/pairing/qr` untuk PNG berumur pendek. QR tidak dicatat atau di-cache. Sesi WhatsApp disimpan pada database persisten terpisah.
 
 DELETE `/v1/whatsapp/session` dengan key pemilik menghapus pilihan grup dan melepas linked device saat terhubung. Penghapusan grup dilakukan lebih dahulu; kegagalan atau timeout pelepasan dilaporkan sebagai hasil yang belum pasti dan perlu diperiksa di WhatsApp. Restart service sebelum pairing kembali.
 

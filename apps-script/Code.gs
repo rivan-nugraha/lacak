@@ -1,5 +1,5 @@
 const LACAK_SHEET = 'LACAK_SUMBER';
-const LACAK_HEADERS = ['id', 'group_id', 'message_id', 'timestamp_utc', 'text_original'];
+const LACAK_HEADERS = ['id', 'group_id', 'message_id', 'timestamp_utc', 'text_original', 'sender_name'];
 const LACAK_PAGE_SIZE = 50;
 const LACAK_RUN_LIMIT_MS = 4 * 60 * 1000;
 
@@ -12,19 +12,30 @@ function sinkronkanLacak() {
   try {
     const config = lacakConfig_(properties);
     const sheet = lacakSheet_(config.spreadsheetId);
-    const rowsById = lacakRowsById_(sheet);
-    let cursor = properties.getProperty('LACAK_CURSOR') || '0';
     const deadline = Date.now() + LACAK_RUN_LIMIT_MS;
-
-    while (Date.now() < deadline) {
-      const page = lacakFetchPage_(config, cursor);
-      lacakWritePage_(config.spreadsheetId, sheet, rowsById, page.messages);
-      cursor = page.next_cursor;
-      properties.setProperty('LACAK_CURSOR', page.has_more ? cursor : '0');
-      if (!page.has_more) {
+    let phase = properties.getProperty('LACAK_PHASE') || 'messages';
+    if (phase !== 'messages' && phase !== 'photos') {
+      throw new Error('Status sinkronisasi tidak valid.');
+    }
+    if (phase === 'messages') {
+      const rowsById = lacakRowsById_(sheet);
+      let cursor = properties.getProperty('LACAK_CURSOR') || '0';
+      while (Date.now() < deadline) {
+        const page = lacakFetchPage_(config, cursor);
+        lacakWritePage_(config.spreadsheetId, sheet, rowsById, page.messages);
+        cursor = page.next_cursor;
+        properties.setProperty('LACAK_CURSOR', page.has_more ? cursor : '0');
+        if (!page.has_more) {
+          phase = 'photos';
+          properties.setProperty('LACAK_PHASE', phase);
+          break;
+        }
+      }
+    }
+    if (phase === 'photos' && Date.now() < deadline) {
+      if (lacakSyncPhotos_(config, properties, deadline)) {
+        properties.setProperty('LACAK_PHASE', 'messages');
         properties.setProperty('LACAK_LAST_SUCCESS', new Date().toISOString());
-        properties.deleteProperty('LACAK_LAST_ERROR');
-        return;
       }
     }
     properties.deleteProperty('LACAK_LAST_ERROR');
@@ -41,10 +52,12 @@ function lacakConfig_(properties) {
   const baseUrl = properties.getProperty('LACAK_BASE_URL');
   const apiKey = properties.getProperty('LACAK_SYNC_API_KEY');
   const spreadsheetId = properties.getProperty('LACAK_SPREADSHEET_ID');
+  const folderId = properties.getProperty('LACAK_DRIVE_FOLDER_ID');
   if (!baseUrl || !/^https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?$/.test(baseUrl) ||
       !apiKey || !/^[A-Za-z0-9_-]{43}$/.test(apiKey) ||
-      !spreadsheetId || !/^[A-Za-z0-9_-]+$/.test(spreadsheetId)) {
-    throw new Error('Properti LACAK_BASE_URL, LACAK_SYNC_API_KEY, atau LACAK_SPREADSHEET_ID tidak valid.');
+      !spreadsheetId || !/^[A-Za-z0-9_-]+$/.test(spreadsheetId) ||
+      !folderId || !/^[A-Za-z0-9_-]+$/.test(folderId)) {
+    throw new Error('Konfigurasi URL, API key, spreadsheet atau folder Drive tidak valid.');
   }
   const binding = baseUrl + '|' + spreadsheetId;
   const previous = properties.getProperty('LACAK_BINDING');
@@ -52,7 +65,12 @@ function lacakConfig_(properties) {
     throw new Error('URL atau spreadsheet berubah. Ikuti prosedur bootstrap ulang di README.');
   }
   properties.setProperty('LACAK_BINDING', binding);
-  return {baseUrl, apiKey, spreadsheetId};
+  const folderBinding = properties.getProperty('LACAK_FOLDER_BINDING');
+  if (folderBinding && folderBinding !== folderId) {
+    throw new Error('Folder Drive berubah. Ikuti prosedur bootstrap ulang di README.');
+  }
+  properties.setProperty('LACAK_FOLDER_BINDING', folderId);
+  return {baseUrl, apiKey, spreadsheetId, folderId};
 }
 
 function lacakSheet_(spreadsheetId) {
@@ -64,7 +82,12 @@ function lacakSheet_(spreadsheetId) {
   if (sheet.getLastRow() === 0) {
     lacakRawWrite_(spreadsheetId, 1, [LACAK_HEADERS]);
   }
-  const headers = sheet.getRange(1, 1, 1, LACAK_HEADERS.length).getValues()[0];
+  let headers = sheet.getRange(1, 1, 1, LACAK_HEADERS.length).getValues()[0];
+  if (headers.slice(0, 5).every((value, i) => value === LACAK_HEADERS[i]) && headers[5] === '') {
+    lacakRawWrite_(spreadsheetId, 1, [['sender_name']], LACAK_SHEET, 'F', 'F');
+    SpreadsheetApp.flush();
+    headers = sheet.getRange(1, 1, 1, LACAK_HEADERS.length).getValues()[0];
+  }
   if (headers.some((value, i) => value !== LACAK_HEADERS[i])) {
     throw new Error('Header tab LACAK_SUMBER tidak sesuai. Jangan mengubah kolom sumber.');
   }
@@ -76,12 +99,12 @@ function lacakRowsById_(sheet) {
   const last = sheet.getLastRow();
   if (last < 2) return rows;
   const values = sheet.getRange(2, 1, last - 1, LACAK_HEADERS.length).getValues();
-  values.forEach(row => {
+  values.forEach((row, i) => {
     const id = row[0];
     if (typeof id !== 'string' || !id || rows.has(id)) {
       throw new Error('ID kosong atau duplikat di tab LACAK_SUMBER. Perlu rekonsiliasi.');
     }
-    rows.set(id, row);
+    rows.set(id, {row, rowNumber: i + 2});
   });
   return rows;
 }
@@ -132,9 +155,23 @@ function lacakWritePage_(spreadsheetId, sheet, rowsById, messages) {
       throw new Error('Pesan backend tidak valid atau memiliki ID duplikat.');
     }
     seen.add(message.id);
-    const row = [message.id, message.group_id, message.message_id, message.timestamp, message.text];
+    if (typeof message.sender_name !== 'string') {
+      throw new Error('Nama pengirim dari backend tidak valid.');
+    }
+    const row = [message.id, message.group_id, message.message_id, message.timestamp, message.text, message.sender_name];
     if (rowsById.has(message.id)) {
-      if (JSON.stringify(rowsById.get(message.id)) !== JSON.stringify(row)) {
+      const {row: existing, rowNumber} = rowsById.get(message.id);
+      if (existing[5] === '' && row[5] !== '' && JSON.stringify(existing.slice(0, 5)) === JSON.stringify(row.slice(0, 5))) {
+        if (sheet.getRange(rowNumber, 1, 1, 1).getValues()[0][0] !== message.id) {
+          throw new Error('Baris sumber berubah. Perlu rekonsiliasi.');
+        }
+        lacakRawWrite_(spreadsheetId, rowNumber, [[row[5]]], LACAK_SHEET, 'F', 'F');
+        SpreadsheetApp.flush();
+        if (sheet.getRange(rowNumber, 6, 1, 1).getValues()[0][0] !== row[5]) {
+          throw new Error('Verifikasi nama pengirim gagal.');
+        }
+        rowsById.set(message.id, {row, rowNumber});
+      } else if (JSON.stringify(existing) !== JSON.stringify(row)) {
         throw new Error('Data sumber di spreadsheet berbeda dari backend. Perlu rekonsiliasi.');
       }
     } else {
@@ -154,11 +191,11 @@ function lacakWritePage_(spreadsheetId, sheet, rowsById, messages) {
   if (JSON.stringify(written) !== JSON.stringify(newRows)) {
     throw new Error('Verifikasi penulisan spreadsheet gagal. Cursor tidak diperbarui.');
   }
-  newRows.forEach(row => rowsById.set(row[0], row));
+  newRows.forEach((row, i) => rowsById.set(row[0], {row, rowNumber: start + i}));
 }
 
-function lacakRawWrite_(spreadsheetId, start, rows) {
-  const range = "'" + LACAK_SHEET + "'!A" + start + ':E' + (start + rows.length - 1);
+function lacakRawWrite_(spreadsheetId, start, rows, sheetName = LACAK_SHEET, firstColumn = 'A', lastColumn = 'F') {
+  const range = "'" + sheetName + "'!" + firstColumn + start + ':' + lastColumn + (start + rows.length - 1);
   const url = 'https://sheets.googleapis.com/v4/spreadsheets/' + encodeURIComponent(spreadsheetId) +
     '/values/' + encodeURIComponent(range) + '?valueInputOption=RAW';
   let response;

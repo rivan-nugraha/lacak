@@ -26,12 +26,16 @@ var (
 type messageStore interface {
 	Save(context.Context, repository.IncomingMessage) error
 	IsSelected(context.Context, string) (bool, error)
+	PhotoKnown(context.Context, string, string, string) (bool, error)
+	HasPhotoCandidate(context.Context, repository.IncomingPhoto) (bool, error)
+	SavePhoto(context.Context, repository.IncomingPhoto) error
 }
 
 type messageReceiver struct {
-	store messageStore
-	wa    *whatsmeow.Client
-	ctx   context.Context
+	store         messageStore
+	wa            *whatsmeow.Client
+	ctx           context.Context
+	downloadPhoto func(context.Context, *waE2E.ImageMessage, whatsmeow.File) error
 }
 
 func isReport(text string) bool {
@@ -70,10 +74,11 @@ func (r *messageReceiver) message(evt *events.Message) error {
 	if text == "" {
 		text = message.GetVideoMessage().GetCaption()
 	}
-	if !isReport(text) {
+	report := isReport(text)
+	if !report && message.GetImageMessage() == nil {
 		return nil
 	}
-	if utf8.RuneCountInString(text) > 20000 {
+	if report && utf8.RuneCountInString(text) > 20000 {
 		return errReportTooLarge
 	}
 	account := r.wa.Store.GetJID().ToNonAD()
@@ -81,14 +86,24 @@ func (r *messageReceiver) message(evt *events.Message) error {
 	if account.IsEmpty() || sender.IsEmpty() || evt.Info.ID == "" || evt.Info.Timestamp.IsZero() {
 		return fmt.Errorf("report message metadata incomplete")
 	}
-	return r.store.Save(r.ctx, repository.IncomingMessage{
-		AccountID: account.String(),
-		GroupID:   evt.Info.Chat.String(),
-		MessageID: evt.Info.ID,
-		Sender:    sender.String(),
-		Timestamp: evt.Info.Timestamp,
-		Text:      text,
-	})
+	if report {
+		err = r.store.Save(r.ctx, repository.IncomingMessage{
+			AccountID:  account.String(),
+			GroupID:    evt.Info.Chat.String(),
+			MessageID:  evt.Info.ID,
+			Sender:     sender.String(),
+			SenderName: evt.Info.PushName,
+			Timestamp:  evt.Info.Timestamp,
+			Text:       text,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if image := message.GetImageMessage(); image != nil {
+		return r.photo(evt, account.String(), sender.String(), image, report)
+	}
+	return nil
 }
 
 func (r *messageReceiver) handle(event any) bool {
@@ -97,6 +112,10 @@ func (r *messageReceiver) handle(event any) bool {
 		if err := r.message(e); err != nil {
 			if errors.Is(err, errReportTooLarge) {
 				log.Print("WhatsApp report rejected: text exceeds limit")
+				return true
+			}
+			if errors.Is(err, repository.ErrPhotoLimit) {
+				log.Print("WhatsApp photo rejected: report photo limit reached")
 				return true
 			}
 			log.Print("failed to process WhatsApp report message")
@@ -129,6 +148,8 @@ func (r *messageReceiver) handle(event any) bool {
 				if err := r.message(msg); err != nil {
 					if errors.Is(err, errReportTooLarge) {
 						log.Print("WhatsApp history report rejected: text exceeds limit")
+					} else if errors.Is(err, repository.ErrPhotoLimit) {
+						log.Print("WhatsApp history photo rejected: report photo limit reached")
 					} else {
 						log.Print("failed to process WhatsApp history message")
 					}
