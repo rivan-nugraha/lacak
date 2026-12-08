@@ -1,4 +1,4 @@
-const LACAK_SHEET = 'LACAK_SUMBER';
+const LACAK_SHEET = 'LACAK_BASE';
 const LACAK_HEADERS = ['id', 'group_id', 'message_id', 'timestamp_utc', 'text_original', 'sender_name'];
 const LACAK_PAGE_SIZE = 50;
 const LACAK_RUN_LIMIT_MS = 4 * 60 * 1000;
@@ -89,7 +89,7 @@ function lacakSheet_(spreadsheetId) {
     headers = sheet.getRange(1, 1, 1, LACAK_HEADERS.length).getValues()[0];
   }
   if (headers.some((value, i) => value !== LACAK_HEADERS[i])) {
-    throw new Error('Header tab LACAK_SUMBER tidak sesuai. Jangan mengubah kolom sumber.');
+    throw new Error('Header tab LACAK_BASE tidak sesuai. Jangan mengubah kolom sumber.');
   }
   return sheet;
 }
@@ -102,7 +102,7 @@ function lacakRowsById_(sheet) {
   values.forEach((row, i) => {
     const id = row[0];
     if (typeof id !== 'string' || !id || rows.has(id)) {
-      throw new Error('ID kosong atau duplikat di tab LACAK_SUMBER. Perlu rekonsiliasi.');
+      throw new Error('ID kosong atau duplikat di tab LACAK_BASE. Perlu rekonsiliasi.');
     }
     rows.set(id, {row, rowNumber: i + 2});
   });
